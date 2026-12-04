@@ -1514,23 +1514,25 @@ class PlasmaEquilibriumEvaluator:
                 ].to_numpy(dtype=float)
             else:
                 seed = level_seed.iloc[:, shell_idx].to_numpy(dtype=float)
-            if self._is_additional_level_context:
-                if seed.sum() == 0.0:
-                    seed = np.zeros_like(seed)
-                    seed[0] = 1.0
-                if (
-                    self.elemental_number_density.loc[
-                        self.equilibrium_species[0]
-                    ].iloc[shell_idx]
-                    == 0.0
-                ):
-                    fractions.append(seed / seed.sum())
-                    ionized_to_neutral_ratios.append(0.0)
-                    trial_escape_probabilities.append(
-                        np.ones(len(sobolev_inputs.line_index))
-                    )
-                    trial_residuals.append(np.zeros_like(seed))
-                    continue
+            if (
+                self.elemental_number_density.loc[
+                    self.equilibrium_species[0]
+                ].iloc[shell_idx]
+                == 0.0
+            ):
+                # Unit-sum placeholders have no physical population in this cell.
+                seed = np.zeros_like(seed)
+                seed[0] = 1.0
+                fractions.append(seed)
+                ionized_to_neutral_ratios.append(0.0)
+                trial_escape_probabilities.append(
+                    np.ones(len(sobolev_inputs.line_index))
+                )
+                trial_residuals.append(np.zeros_like(seed))
+                continue
+            if self._is_additional_level_context and seed.sum() == 0.0:
+                seed = np.zeros_like(seed)
+                seed[0] = 1.0
             seed = seed / seed.sum()
             shell_result = self._calculate_level_solution(
                 shell_idx,
@@ -1647,10 +1649,64 @@ class PlasmaEquilibriumEvaluator:
                 trial_electron_distribution.temperature.to_value(u.K)
             )
         )
-        return self.ion_population_solver.solve(
-            lte_ionization_factor=ionization_factor,
-            **solver_arguments,
+        rate_matrix = (
+            self.ion_population_solver.rate_matrix_solver
+            if isinstance(self.ion_population_solver, IonPopulationSolver)
+            else None
         )
+        estimated_ions = solver_arguments.get("estimated_ion_population")
+        if not isinstance(
+            rate_matrix, EstimatedIonRateMatrix
+        ) or not isinstance(estimated_ions, pd.DataFrame):
+            return self.ion_population_solver.solve(
+                lte_ionization_factor=ionization_factor, **solver_arguments
+            )
+
+        overrides = rate_matrix.level_fraction_overrides.copy()
+        for context, selected in ((self, state), *coupled_level_states):
+            species = context.equilibrium_species
+            if species not in estimated_ions.index:
+                continue
+            atomic_number, ion_number = species
+            empty_ion = (estimated_ions.loc[species] == 0.0) & (
+                self.elemental_number_density.loc[atomic_number] > 0.0
+            )
+            columns = empty_ion.index[empty_ion]
+            if columns.empty:
+                continue
+            overrides[species] = selected.normalized_population.loc[:, columns]
+
+            # When the element starts two or more stages above the explicit
+            # ion, the adjacent ion also needs per-ion rates. Use its usual
+            # background level distribution until it is populated.
+            upper_species = (atomic_number, ion_number + 1)
+            if upper_species not in estimated_ions.index:
+                continue
+            upper_columns = columns[
+                estimated_ions.loc[upper_species, columns].to_numpy() == 0.0
+            ]
+            if upper_columns.empty or upper_species in overrides:
+                continue
+            background = self.background_level_population_fraction
+            if background is None:
+                background = thermal_state.thermal_level_boltzmann_factor
+            upper_levels = background.index.droplevel("level_number").isin(
+                [upper_species]
+            )
+            if np.any(upper_levels):
+                weights = background.loc[upper_levels, upper_columns]
+                overrides[upper_species] = weights.divide(
+                    weights.sum(axis="index"), axis="columns"
+                )
+
+        previous_overrides = rate_matrix.level_fraction_overrides
+        try:
+            rate_matrix.level_fraction_overrides = overrides
+            return self.ion_population_solver.solve(
+                lte_ionization_factor=ionization_factor, **solver_arguments
+            )
+        finally:
+            rate_matrix.level_fraction_overrides = previous_overrides
 
     def _build_absolute_levels(
         self,
@@ -1809,7 +1865,7 @@ class PlasmaEquilibriumEvaluator:
                 strict=True,
             )
         ):
-            if self._is_additional_level_context and (
+            if (
                 self.elemental_number_density.loc[
                     self.equilibrium_species[0]
                 ].iloc[shell_idx]
@@ -1837,14 +1893,6 @@ class PlasmaEquilibriumEvaluator:
                             ion_population.loc[upper_species].iloc[shell_idx]
                             / species_density
                         )
-                elif (
-                    self.elemental_number_density.iloc[:, shell_idx].loc[
-                        self.equilibrium_species[0]
-                    ]
-                    == 0.0
-                ):
-                    residuals.append(np.zeros_like(fractions))
-                    continue
             residuals.append(
                 self._calculate_level_state(
                     shell_idx,

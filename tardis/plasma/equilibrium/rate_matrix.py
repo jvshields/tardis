@@ -574,6 +574,7 @@ class EstimatedIonRateMatrix:
             dict[int, tuple[npt.NDArray[np.float64], ...]] | None
         ) = None
         self.prepared_columns: pd.Index | None = None
+        self.level_fraction_overrides: dict[tuple[int, int], pd.DataFrame] = {}
         self.case_b_species = case_b_species
 
     @property
@@ -627,6 +628,20 @@ class EstimatedIonRateMatrix:
             rate_parent_populations = level_totals.mask(
                 level_totals == 0.0, 1.0
             )
+        if self.level_fraction_overrides:
+            # A presently empty ion can still be populated by the charge
+            # solve. Weight its per-ion rates by trial fractions, without
+            # changing the absolute populations used for charge conservation.
+            level_population = level_population.copy()
+            rate_parent_populations = rate_parent_populations.copy()
+            for species, fractions in self.level_fraction_overrides.items():
+                columns = level_population.columns.intersection(
+                    fractions.columns, sort=False
+                )
+                level_population.loc[fractions.index, columns] = fractions.loc[
+                    :, columns
+                ].to_numpy()
+                rate_parent_populations.loc[[species], columns] = 1.0
         photoionization_rate, recombination_rate = (
             self.radiative_ionization_rate_solver.solve(
                 unit_density_distribution,

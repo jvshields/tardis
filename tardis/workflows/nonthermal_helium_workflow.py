@@ -702,12 +702,10 @@ class NonthermalHeliumPlasmaSolver:
         for name in ("electron_density", "electron_temperature"):
             old, new = getattr(current, name), getattr(candidate, name)
             report[name] = np.abs(new - old) / np.maximum(np.abs(old), tiny)
-        current_he = current.ion_number_density.loc[2]
-        candidate_he = candidate.ion_number_density.loc[2]
-        report["he_ii_fraction"] = np.abs(
-            candidate_he.loc[1] / candidate_he.sum()
-            - current_he.loc[1] / current_he.sum()
-        )
+        report["he_ii_fraction"] = (
+            self._ion_stage_fraction(candidate.ion_number_density, 2, 1)
+            - self._ion_stage_fraction(current.ion_number_density, 2, 1)
+        ).abs()
         ion_fraction_columns = ["he_ii_fraction"]
         if (1, 0) in getattr(evaluator, "equilibrium_species_set", ()):
             report["h_ii_fraction"] = (
@@ -1145,6 +1143,31 @@ class NonthermalHeliumPlasmaSolver:
                 current.ion_number_density.loc[:, solved_columns],
                 current.level_number_density.loc[:, solved_columns],
             )
+            he_i_levels = selected.level_number_density.loc[(2, 0)]
+            he_i_parent = selected.ion_number_density.loc[(2, 0)]
+            he_i_total = he_i_levels.sum(axis=0)
+            zero_he_i = he_i_total == 0.0
+            invalid_he_i = (
+                ~np.isfinite(he_i_levels.to_numpy(dtype=float)).all(axis=0)
+                | (he_i_levels < 0.0).any(axis=0)
+                | ~np.isfinite(he_i_total)
+                | ~np.isfinite(he_i_parent)
+                | (he_i_parent < 0.0)
+                | (zero_he_i != (he_i_parent == 0.0))
+            )
+            if invalid_he_i.any():
+                raise ValueError(
+                    "Invalid He I equilibrium seed in shells "
+                    f"{solved_columns[invalid_he_i].tolist()}: "
+                    "ion and level densities must be finite and nonnegative, "
+                    "and must both be zero or both be populated."
+                )
+            level_seed = he_i_levels.divide(
+                he_i_total.mask(zero_he_i, 1.0), axis="columns"
+            )
+            if zero_he_i.any():
+                # Trial fractions are not physical level or ion densities.
+                level_seed.loc[0, zero_he_i] = 1.0
             degradation_start = perf_counter()
             selected_nonthermal = self.nonthermal_solver.solve(
                 NonthermalPlasmaInput(
@@ -1194,16 +1217,16 @@ class NonthermalHeliumPlasmaSolver:
                     self.settings.absolute_population_tolerance
                 )
             if include_hydrogen:
-                level_seed = selected.level_number_density.loc[
+                coupled_seed = selected.level_number_density.loc[
                     selected.level_number_density.index.droplevel(
                         "level_number"
                     ).isin(evaluator.equilibrium_species_set)
-                ]
-            else:
-                he_i_level_seed = selected.level_number_density.loc[(2, 0)]
-                level_seed = he_i_level_seed.divide(
-                    he_i_level_seed.sum(axis=0), axis="columns"
-                )
+                ].copy()
+                if zero_he_i.any():
+                    coupled_seed.loc[(2, 0), zero_he_i] = level_seed.loc[
+                        :, zero_he_i
+                    ].to_numpy()
+                level_seed = coupled_seed
             if not np.isfinite(level_seed.to_numpy(dtype=float)).all():
                 raise ValueError(
                     "He I level populations cannot provide a normalized "
@@ -1444,17 +1467,11 @@ class NonthermalHeliumPlasmaSolver:
                 current.electron_temperature,
                 np.finfo(float).tiny,
             )
-            candidate_helium = candidate.ion_number_density.xs(
-                2, level="atomic_number"
+            candidate_he_ii_fraction = self._ion_stage_fraction(
+                candidate.ion_number_density, 2, 1
             )
-            current_helium = current.ion_number_density.xs(
-                2, level="atomic_number"
-            )
-            candidate_he_ii_fraction = candidate_helium.loc[1] / (
-                candidate_helium.sum(axis=0)
-            )
-            current_he_ii_fraction = current_helium.loc[1] / (
-                current_helium.sum(axis=0)
+            current_he_ii_fraction = self._ion_stage_fraction(
+                current.ion_number_density, 2, 1
             )
             he_ii_fraction_change = float(
                 np.max(
