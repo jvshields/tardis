@@ -73,6 +73,7 @@ from tardis.plasma.nonthermal.pynonthermal_solver import (
     NonthermalPlasmaState,
     PynonthermalHeliumSolver,
 )
+from tardis.plasma.properties.ion_population import RadiationFieldCorrection
 from tardis.plasma.radiation_field import DilutePlanckianRadiationField
 from tardis.transport.montecarlo.configuration import montecarlo_globals
 from tardis.transport.montecarlo.estimators import init_estimators_continuum
@@ -1881,26 +1882,13 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
 
     plasma_coupling_solver: NonthermalHeliumPlasmaSolver
     _allow_csvy_inner_boundary_cut = True
+    # The upstream virtual-packet tracer has no continuum opacity.
+    supports_virtual_packet_spectrum = False
 
-    def check_convergence(self, estimated_values: dict[str, object]) -> bool:
-        """Require current plasma closure before counting radiation holds.
-
-        Parameters
-        ----------
-        estimated_values : dict of str to object
-            Radiation estimates passed to the inherited convergence checks.
-
-        Returns
-        -------
-        bool
-            Whether both current plasma and inherited radiation checks close.
-            An earlier unclosed candidate does not prevent later recovery.
-        """
+    def check_plasma_convergence(self) -> bool:
+        """Require closure of the latest coupled plasma result before stopping."""
         result = self.plasma_coupling_solver.last_result
-        if result is None or not result.plasma_converged:
-            self.consecutive_converges_count = 0
-            return False
-        return bool(super().check_convergence(estimated_values))
+        return result is not None and result.plasma_converged
 
     def __init__(
         self,
@@ -1915,6 +1903,7 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         continuum_interaction_species: Collection[str] = ("He I", "He II"),
         case_b_species: Collection[tuple[int, int]] = (),
         include_hydrogen: bool = False,
+        chi_0_species: tuple[int, int] = (20, 2),
     ) -> None:
         """Initialize continuum transport and helium equilibrium.
 
@@ -1948,6 +1937,9 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         include_hydrogen : bool, optional
             Include H I in continuum transport, the explicit level/ion
             equilibrium and the native nonthermal rate export when present.
+        chi_0_species : tuple of int, optional
+            Upper-ion index of the nebular reference threshold. Use (20, 2)
+            for Ca II (default) or (1, 1) for H I.
         """
         super().__init__(
             configuration,
@@ -1960,7 +1952,13 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             csvy=csvy,
         )
         self.configuration = configuration
+        if self.virtual_packet_count > 0:
+            logger.warning(
+                "Virtual-packet spectra are not supported by nonthermal "
+                "continuum transport; the real-packet spectrum is unchanged."
+            )
         self.case_b_species = frozenset(case_b_species)
+        self.chi_0_species = chi_0_species
         montecarlo_globals.CONTINUUM_PROCESSES_ENABLED = True
 
         # Atomic data preparation is one-shot; continuum selection needs a
@@ -1997,6 +1995,9 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             "tardis.plasma.properties.property_collections",
             configuration,
             allow_continuum=True,
+        )
+        factory.property_kwargs[RadiationFieldCorrection]["chi_0_species"] = (
+            self.chi_0_species
         )
         self.plasma_solver_factory = factory
         self.plasma_solver = factory.assemble(
@@ -2079,7 +2080,6 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         self.transport_solver = MCTransportSolverIIP.from_config(
             configuration,
             packet_source=self.simulation_state.packet_source,
-            enable_virtual_packet_logging=enable_virtual_packet_logging,
         )
         self.transport_solver.line_interaction_type = "macroatom"
         self._continuum_estimators = None
@@ -2120,13 +2120,6 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
     ) -> None:
         """Build continuum packet inputs from the accepted plasma state."""
         plasma = self.plasma_solver
-        stimulated_cooling = None
-        if self._continuum_estimators is not None:
-            stimulated_cooling = pd.DataFrame(
-                self._continuum_estimators.stim_recomb_cooling_estimator,
-                index=plasma.level2continuum_idx.index,
-                columns=plasma.number_density.columns,
-            )
         self.continuum_macro_atom_state = (
             ContinuumMacroAtomState.from_equilibrium(
                 plasma.atomic_data,
@@ -2138,7 +2131,6 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
                 plasma.level_number_density,
                 plasma.electron_densities,
                 plasma.t_electrons,
-                stimulated_cooling,
                 excluded_collision_approximation_species=(
                     ((1, 0),) if self.include_hydrogen else ()
                 ),
@@ -2597,6 +2589,7 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
                 ),
                 plasma.partition_function.loc[:, shell_columns].copy(deep=True),
                 self.configuration.plasma.get("delta_treatment", None),
+                chi_0_species=self.chi_0_species,
             ),
             background_level_population_fraction=(
                 plasma.level_boltzmann_factor.loc[level_index, shell_columns]
@@ -2683,7 +2676,7 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         self,
         opacity_states: dict[str, object],
         no_of_real_packets: int,
-        no_of_virtual_packets: int = 0,
+        record_full_histories: bool = False,
     ) -> None:
         """Run continuum Monte Carlo transport and collect estimators."""
         self.transport_state = self.transport_solver.initialize_transport_state(
@@ -2692,12 +2685,12 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             opacity_states["macro_atom_state"],
             self.continuum_opacity_state,
             no_of_real_packets,
-            no_of_virtual_packets=no_of_virtual_packets,
             iteration=self.completed_iterations,
         )
         self.transport_solver.run(
             self.transport_state,
             show_progress_bars=self.show_progress_bars,
+            record_full_histories=record_full_histories,
         )
         output_energy = self.transport_state.packet_collection.output_energies
         if np.sum(output_energy < 0) == len(output_energy):

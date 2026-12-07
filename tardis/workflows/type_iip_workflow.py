@@ -63,6 +63,7 @@ from tardis.plasma.equilibrium.thermal_balance import (
     ElectronThermalBalanceSolver,
     ThermalBalanceSolver,
 )
+from tardis.plasma.properties.ion_population import RadiationFieldCorrection
 from tardis.plasma.radiation_field import DilutePlanckianRadiationField
 from tardis.simulation.convergence import ConvergenceSolver
 from tardis.spectrum.base import SpectrumSolver
@@ -81,12 +82,16 @@ from tardis.workflows.workflow_logger import WorkflowLogger
 # logging support
 logger = logging.getLogger(__name__)
 
+# Relative n_e convergence threshold of the initial ionization solve.
+INITIAL_ELECTRON_NUMBER_DENSITY_CONVERGENCE_THRESHOLD = 1e-10
+# The ionization-energy table indexes the H I threshold by the upper ion.
+IIP_CHI_0_SPECIES = (1, 1)
+
 
 class TypeIIPWorkflow:
     """Coordinate Type IIP plasma, transport, and thermal-balance solves."""
 
     show_progress_bars = Environment.allows_widget_display()
-    enable_virtual_packet_logging = False
     log_level = None
     specific_log_level = None
 
@@ -100,6 +105,7 @@ class TypeIIPWorkflow:
         - Hydrogen is the traditional NLTE species with others treated in dilute-LTE
         - The plasma is created in LTE first to bootstrap the NLTE plasma
         - Hydrogen is locked in case B recombination
+        - The nebular radiation field correction uses the H I ionization threshold
 
         Parameters
         ----------
@@ -157,6 +163,9 @@ class TypeIIPWorkflow:
 
         factory = PlasmaSolverFactory(self.atom_data, configuration)
         factory.helium_treatment = "none"
+        factory.electron_number_density_convergence_threshold = (
+            INITIAL_ELECTRON_NUMBER_DENSITY_CONVERGENCE_THRESHOLD
+        )
         factory.legacy_nlte_species = list(
             dict.fromkeys([*factory.legacy_nlte_species, (1, 0)])
         )
@@ -165,6 +174,9 @@ class TypeIIPWorkflow:
             "tardis.plasma.properties.property_collections",
             configuration,
             allow_continuum=True,
+        )
+        factory.property_kwargs[RadiationFieldCorrection]["chi_0_species"] = (
+            IIP_CHI_0_SPECIES
         )
 
         # force hydrogen Lymann photoion x-sect to 0.0
@@ -250,7 +262,6 @@ class TypeIIPWorkflow:
         self.transport_solver = MCTransportSolverIIP.from_config(
             configuration,
             packet_source=self.simulation_state.packet_source,
-            enable_virtual_packet_logging=self.enable_virtual_packet_logging,
         )
 
         # Luminosity filter frequencies
@@ -286,6 +297,8 @@ class TypeIIPWorkflow:
 
         self.final_iteration_packet_count = int(final_iteration_packet_count)
 
+        # IIP mode does not currently support virtual packets, so the final
+        # iteration never retains real-packet histories for them
         self.virtual_packet_count = int(
             configuration.montecarlo.no_of_virtual_packets
         )
@@ -324,15 +337,6 @@ class TypeIIPWorkflow:
         plasma = self.plasma_solver
         self._continuum_coefficients = continuum_coefficients
         self._level_to_continuum_saha_factor = level_to_continuum_saha_factor
-        stimulated_cooling = None
-        if self._continuum_estimators is not None:
-            stimulated_cooling = pd.DataFrame(
-                np.asarray(
-                    self._continuum_estimators["stim_recomb_cooling_estimator"]
-                ),
-                index=plasma.level2continuum_idx.index,
-                columns=plasma.level_number_density.columns,
-            )
         self.continuum_macro_atom_state = (
             ContinuumMacroAtomState.from_equilibrium(
                 plasma.atomic_data,
@@ -344,7 +348,6 @@ class TypeIIPWorkflow:
                 plasma.level_number_density,
                 plasma.electron_densities,
                 plasma.t_electrons,
-                stimulated_cooling,
             )
         )
         self.continuum_opacity_state = ContinuumOpacityState.from_equilibrium(
@@ -488,8 +491,8 @@ class TypeIIPWorkflow:
 
     def check_convergence(
         self,
-        estimated_values,
-    ):
+        estimated_values: dict,
+    ) -> bool:
         """Check convergence status for a dict of estimated values.
 
         Parameters
@@ -523,6 +526,15 @@ class TypeIIPWorkflow:
                 self.consecutive_converges_count,
                 hold_iterations + 1,
             )
+            if (
+                self.consecutive_converges_count == hold_iterations + 1
+                and not self.convergence_strategy.stop_if_converged
+            ):
+                logger.info(
+                    "Convergence criteria met, but "
+                    "convergence_strategy.stop_if_converged is False. "
+                    "Set it to True to stop once converged."
+                )
             return self.consecutive_converges_count >= hold_iterations + 1
 
         self.consecutive_converges_count = 0
@@ -875,6 +887,7 @@ class TypeIIPWorkflow:
                 plasma.level_boltzmann_factor.copy(deep=True),
                 plasma.partition_function.copy(deep=True),
                 self.configuration.plasma.get("delta_treatment", None),
+                chi_0_species=IIP_CHI_0_SPECIES,
             ),
         )
 
@@ -1170,9 +1183,7 @@ class TypeIIPWorkflow:
             "macro_atom_state": macro_atom_state,
         }
 
-    def solve_montecarlo(
-        self, opacity_states, no_of_real_packets, no_of_virtual_packets=0
-    ):
+    def solve_montecarlo(self, opacity_states, no_of_real_packets):
         """Solve the Monte Carlo process.
 
         Parameters
@@ -1181,8 +1192,6 @@ class TypeIIPWorkflow:
             Opacity and (optionally) Macro Atom states.
         no_of_real_packets : int
             Number of real packets to simulate
-        no_of_virtual_packets : int, optional
-            Number of virtual packets to simulate per interaction, by default 0
 
         """
         opacity_state = opacity_states["opacity_state"]
@@ -1194,7 +1203,6 @@ class TypeIIPWorkflow:
             macro_atom_state,
             self.continuum_opacity_state,
             no_of_real_packets,
-            no_of_virtual_packets=no_of_virtual_packets,
             iteration=self.completed_iterations,
         )
 
@@ -1238,6 +1246,8 @@ class TypeIIPWorkflow:
                 _estimated_radfield_properties,
             ) = self.get_convergence_estimates()
 
+            self.converged = self.check_convergence(estimated_values)
+
             self.solve_simulation_state(estimated_values)
 
             normalized_continuum_estimators, damped_normalized_j_blues = (
@@ -1254,7 +1264,6 @@ class TypeIIPWorkflow:
 
             self.solve_continuum_state(normalized_continuum_estimators)
 
-            self.converged = self.check_convergence(estimated_values)
             self.completed_iterations += 1
             if self.converged and self.convergence_strategy.stop_if_converged:
                 break
@@ -1269,7 +1278,6 @@ class TypeIIPWorkflow:
         self.solve_montecarlo(
             self.opacity_states,
             self.final_iteration_packet_count,
-            self.virtual_packet_count,
         )
 
         self.initialize_spectrum_solver()

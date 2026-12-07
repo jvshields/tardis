@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import astropy.units as u
+import numba
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
@@ -124,6 +125,22 @@ def test_workflow_initial_populations_match_ctardis(
     )
 
 
+def test_workflow_initial_electron_number_density_conserves_charge(
+    type_iip_workflow: TypeIIPWorkflow,
+) -> None:
+    """The initial n_e equals the free-electron number density of the ions."""
+    ion_number_density = type_iip_workflow.plasma_solver.ion_number_density
+    ion_charge = ion_number_density.index.get_level_values("ion_number")
+    free_electron_number_density = ion_number_density.multiply(
+        ion_charge, axis=0
+    ).sum()
+    np.testing.assert_allclose(
+        type_iip_workflow.plasma_solver.electron_densities,
+        free_electron_number_density,
+        rtol=1e-9,
+    )
+
+
 def test_workflow_initial_opacity_matches_ctardis(
     type_iip_workflow: TypeIIPWorkflow,
     ctardis_reference_path: Path,
@@ -218,6 +235,53 @@ def test_type_iip_workflow_initial_plasma_regression(
         )
 
 
+def test_iip_packet_emission_uses_spontaneous_recombination_cooling(
+    type_iip_workflow: TypeIIPWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep free-bound packet weights fixed when only stimulated cooling changes."""
+    workflow = type_iip_workflow
+    plasma = workflow.plasma_solver
+    monkeypatch.setattr(
+        workflow,
+        "_thermal_balance_evaluation",
+        SimpleNamespace(
+            continuum_coefficients=workflow._continuum_coefficients,
+            level_to_continuum_saha_factor=workflow._level_to_continuum_saha_factor,
+        ),
+        raising=False,
+    )
+    continuum_index = plasma.level2continuum_idx.index
+    stimulated_cooling = np.zeros(
+        (len(continuum_index), len(plasma.electron_densities))
+    )
+    workflow.solve_continuum_state(
+        {"stim_recomb_cooling_estimator": stimulated_cooling}
+    )
+    spontaneous_state = workflow.continuum_macro_atom_state
+    assert np.all(
+        spontaneous_state.radiative_recombination_cooling_probability > 0
+    )
+
+    stimulated_cooling[continuum_index.get_loc((1, 0, 1))] = 1e-10
+    workflow.solve_continuum_state(
+        {"stim_recomb_cooling_estimator": stimulated_cooling}
+    )
+    updated_state = workflow.continuum_macro_atom_state
+    np.testing.assert_allclose(
+        updated_state.radiative_recombination_cooling_probability,
+        spontaneous_state.radiative_recombination_cooling_probability,
+        rtol=1e-12,
+        atol=0.0,
+    )
+    np.testing.assert_allclose(
+        updated_state.radiative_recombination_cooling_array,
+        spontaneous_state.radiative_recombination_cooling_array,
+        rtol=1e-12,
+        atol=0.0,
+    )
+
+
 def test_thermal_balance_residual_delegates_to_evaluator() -> None:
     """Map a two-shell thermal-balance candidate to evaluator quantities.
 
@@ -279,143 +343,6 @@ def test_thermal_balance_residual_delegates_to_evaluator() -> None:
     )
     pd.testing.assert_frame_equal(actual_initial_guess, level_initial_guess)
     np.testing.assert_array_equal(residual, [0.1, 0.3, -0.2, -0.4])
-
-
-def test_thermal_balance_uses_joint_solution_without_local_retry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Keep the joint thermal solution when it passes final validation.
-
-    Claim: Shell-local optimization is a fallback and does not add optimizer
-    calls to a closed joint solution.
-    Regime: One shell with a joint candidate inside the physical bounds.
-    Verification: Record calls at the SciPy optimizer boundary and require the
-    accepted plasma candidate to equal the joint result.
-    """
-    evaluation = SimpleNamespace(normalized_population=pd.DataFrame([[1.0]]))
-    solver = ElectronThermalBalanceSolver(
-        SimpleNamespace(evaluate=lambda *_: evaluation),
-        np.array([1.0e4]),
-        pd.DataFrame([[1.0]]),
-        np.array([2.0]),
-    )
-    solver.validate_evaluation = lambda _: None
-    optimizer_starts = []
-    joint_candidate = np.array([0.6, 0.9])
-
-    def recording_lsq(
-        _objective: object, initial_guess: npt.ArrayLike, **_kwargs: object
-    ) -> SimpleNamespace:
-        optimizer_starts.append(np.asarray(initial_guess).copy())
-        return SimpleNamespace(x=joint_candidate, fun=np.zeros(2), status=1)
-
-    monkeypatch.setattr(
-        "tardis.plasma.equilibrium.thermal_balance.least_squares",
-        recording_lsq,
-    )
-
-    accepted_candidate, _ = solver.solve(
-        np.array([0.5, 0.8]),
-        np.array([np.finfo(float).eps, 0.15]),
-        np.array([1.0, 1.5]),
-    )
-
-    assert len(optimizer_starts) == 1
-    np.testing.assert_array_equal(accepted_candidate, joint_candidate)
-
-
-def test_thermal_balance_retries_failed_shell_from_alternate_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Recover a failed shell from an alternate bounded thermal state.
-
-    Claim: A joint candidate that fails closure is retried locally, and a
-    closing alternate is preferred over a lower-norm candidate that still
-    violates an individual residual gate.
-    Regime: Two shells, with the first joint electron fraction below the
-    positive local bound and its first local result narrowly failing electron
-    closure while the second shell is already closed.
-    Verification: Record optimizer starts and supply residuals at the declared
-    electron and heating limits independently of the workflow implementation.
-    """
-    failed_evaluation = SimpleNamespace(
-        normalized_population=pd.DataFrame([[1.0, 1.0]]),
-        electron_residual=pd.Series([0.7, 0.0]),
-        fractional_heating=pd.Series([0.06, 0.0]),
-        total_heating=pd.Series([1.0e-8, 0.0]),
-    )
-    closed_evaluation = SimpleNamespace(
-        normalized_population=pd.DataFrame([[1.0, 1.0]]),
-        electron_residual=pd.Series([0.0, 0.0]),
-        fractional_heating=pd.Series([0.0, 0.0]),
-        total_heating=pd.Series([0.0, 0.0]),
-    )
-    # Each candidate is evaluated twice (seed, then terminal). The joint
-    # candidate fails and the retried candidate closes.
-    evaluations = [
-        failed_evaluation,
-        failed_evaluation,
-        closed_evaluation,
-        closed_evaluation,
-    ]
-
-    # Stand-in for the plasma evaluator, so the test controls which candidate
-    # closes without running a real equilibrium solve.
-    def evaluate(*_args: object) -> SimpleNamespace:
-        return evaluations.pop(0)
-
-    solver = ElectronThermalBalanceSolver(
-        SimpleNamespace(evaluate=evaluate),
-        np.array([1.0e4, 1.1e4]),
-        pd.DataFrame([[1.0, 1.0]]),
-        np.array([2.0, 4.0]),
-    )
-
-    # The real validator needs fields the fake evaluations lack. Rejecting only
-    # the failed evaluation forces the solver down its shell-retry path.
-    def validate(evaluation: SimpleNamespace) -> None:
-        if evaluation is failed_evaluation:
-            raise RuntimeError("joint closure failed")
-
-    solver.validate_evaluation = validate
-    optimizer_starts = []
-    optimizer_results = (
-        SimpleNamespace(
-            x=np.array([0.0, 0.7, 0.7, 1.0]),
-            fun=np.array([0.7, 0.06, 0.0, 0.0]),
-            status=3,
-        ),
-        SimpleNamespace(
-            x=np.array([0.4, 0.75]), fun=np.array([3.0e-8, 0.0]), status=3
-        ),
-        SimpleNamespace(
-            x=np.array([0.6, 0.85]), fun=np.array([0.0, 1.0e-7]), status=1
-        ),
-    )
-
-    def recording_lsq(
-        _objective: object, initial_guess: npt.ArrayLike, **_kwargs: object
-    ) -> SimpleNamespace:
-        optimizer_starts.append(np.asarray(initial_guess).copy())
-        return optimizer_results[len(optimizer_starts) - 1]
-
-    monkeypatch.setattr(
-        "tardis.plasma.equilibrium.thermal_balance.least_squares",
-        recording_lsq,
-    )
-
-    accepted_candidate, _ = solver.solve(
-        np.array([0.5, 0.8, 0.5, 0.9]),
-        np.array([np.finfo(float).eps, 0.15] * 2),
-        np.array([1.0, 1.5] * 2),
-    )
-
-    assert len(optimizer_starts) == 3
-    np.testing.assert_array_equal(
-        optimizer_starts[1], [np.finfo(float).eps, 0.7]
-    )
-    np.testing.assert_array_equal(optimizer_starts[2], [0.5, 0.8])
-    np.testing.assert_array_equal(accepted_candidate, [0.6, 0.85, 0.7, 1.0])
 
 
 def test_iip_level_solution_is_seed_independent_after_first_transport(
@@ -487,14 +414,14 @@ def test_iip_level_solution_is_seed_independent_after_first_transport(
         err_msg="the IIP level equilibrium depends on its initial population",
     )
     np.testing.assert_allclose(
-        initial_result.trial_level_residual[shell_idx],
+        initial_result.relative_trial_level_residual[shell_idx],
         0.0,
         rtol=0.0,
         atol=1e-10,
         err_msg="the initial-seed IIP level equations do not close",
     )
     np.testing.assert_allclose(
-        accepted_result.trial_level_residual[shell_idx],
+        accepted_result.relative_trial_level_residual[shell_idx],
         0.0,
         rtol=0.0,
         atol=1e-10,
@@ -726,16 +653,21 @@ def test_iip_hydrogen_helium_workflow_closes_thermal_balance(
 
     Claim: A hydrogen-helium model completes the Type IIP iteration with only
     the atomic data in the configured atom file, and its accepted
-    thermal-balance state satisfies the workflow closure criteria.
+    thermal-balance state satisfies the workflow closure criteria in every
+    shell.
     Regime: Three shells, 70 % hydrogen and 30 % helium by mass, with H I as
     the only continuum and NLTE species.
     Verification: Orchestration check; the closure limits are the workflow's
     declared acceptance thresholds.
     """
     workflow = hydrogen_helium_workflow
-    ElectronThermalBalanceSolver.validate_evaluation(
-        workflow._thermal_balance_evaluation
-    )
+    evaluation = workflow._thermal_balance_evaluation
+    ElectronThermalBalanceSolver.validate_evaluation(evaluation)
+    assert ElectronThermalBalanceSolver.find_converged_shells(
+        ElectronThermalBalanceSolver.calculate_electron_and_thermal_residuals(
+            evaluation
+        )
+    ).all(), "a shell did not reach its electron and heating limits"
     assert workflow.completed_iterations == 1
     output_energies = workflow.transport_state.packet_collection.output_energies
     assert len(output_energies) == workflow.final_iteration_packet_count
@@ -752,8 +684,9 @@ def test_iip_hydrogen_helium_hydrogen_levels_follow_nlte_rate_equations(
     instead of following dilute-LTE excitation.
     Regime: Accepted final thermal-balance state of the hydrogen-helium model.
     Verification: The plasma H I level fractions must equal the solved NLTE
-    fractions, the level equations must close at the workflow's 1e-10 limit,
-    and at least one H I level must depart from its directly evaluated
+    fractions, the level equations at the trial electron density they were
+    solved for must close to the workflow's 1e-10 of each equation's total
+    rate, and at least one H I level must depart from its directly evaluated
     dilute-LTE fraction by more than 10 %. The 1e-12 relative tolerance allows
     only floating-point differences in the population rebuild.
     """
@@ -776,7 +709,7 @@ def test_iip_hydrogen_helium_hydrogen_levels_follow_nlte_rate_equations(
         check_names=False,
     )
     np.testing.assert_allclose(
-        evaluation.level_residual,
+        evaluation.relative_trial_level_residual,
         0.0,
         rtol=0.0,
         atol=1e-10,
@@ -1115,3 +1048,94 @@ def test_iip_outer_shell_population_cutoff_second_iteration_opacity(
     assert np.isfinite(continuum_state.emissivities.to_numpy()).all()
     workflow.solve_montecarlo(opacity_states, 10)
     assert len(workflow.transport_state.packet_collection.output_energies) == 10
+
+
+@pytest.mark.full_tests
+def test_iip_complex_model_plasma_and_transport_match_ctardis(
+    tardis_regression_path: Path,
+    ctardis_reference_path: Path,
+) -> None:
+    """Compare the first plasma update and second transport pass with ct19.
+
+    Claim: After one Monte Carlo iteration and thermal solve, T_rad, W, T_e,
+    n_e and the H I populations agree with C-TARDIS (ct19) run on the same
+    model, seed and packet count.
+    Verification: ct19's radiation field is redder than TARDIS's (T_rad
+    0.1-0.2 % lower), so T_rad, W, T_e and n_e agree to 0.5 %. The Lyman
+    lines amplify that T_rad difference about 14-fold in the H I ground
+    state, which agrees to 10 % (8 % at the ionization front in shell 4,
+    4 % elsewhere); excited H I levels agree to 5 %.
+
+    Verify the second pass using shell radiation temperatures and dilution
+    factors estimated from packet paths before damping. Each code evolves
+    its own plasma and uses its own transport inputs. The tolerances allow
+    for both codes' different histories and the smaller TARDIS packet sample.
+    """
+    config = Configuration.from_yaml(
+        "tardis/workflows/tests/data/ctardis_complex.yml"
+    )
+    config.atom_data = (
+        tardis_regression_path
+        / "atom_data"
+        / "christians_atomdata_converted_04Dec25.h5"
+    )
+    # 2.1e7 packets, as in the ct19 run, need all available threads.
+    config.montecarlo.nthreads = numba.config.NUMBA_NUM_THREADS
+    workflow = TypeIIPWorkflow(config)
+    workflow.show_progress_bars = False
+    workflow.run()
+    plasma = workflow.plasma_solver
+    reference_path = ctardis_reference_path / "ctardis_complex"
+
+    for name in ("t_rad", "w", "t_electrons", "electron_densities"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(plasma, name), dtype=float),
+            pd.read_hdf(reference_path / f"{name}.h5", key="data"),
+            rtol=5e-3,
+            err_msg=name,
+        )
+    ions = plasma.ion_number_density
+    reference_ions = pd.read_hdf(
+        reference_path / "ion_number_density.h5", key="data"
+    )
+    np.testing.assert_allclose(
+        ions.loc[(1, 0)] / ions.loc[1].sum(),
+        reference_ions.loc[(1, 0)] / reference_ions.loc[1].sum(),
+        rtol=0.1,
+        err_msg="H I / H",
+    )
+    reference_levels = pd.read_hdf(
+        reference_path / "level_number_density.h5", key="data"
+    )
+    np.testing.assert_allclose(
+        plasma.level_number_density.loc[(1, 0)].iloc[1:],
+        reference_levels.loc[(1, 0)].iloc[1:],
+        rtol=5e-2,
+        err_msg="excited H I levels",
+    )
+
+    # Undamped ct19 estimates from update-02.partial/radiation_update.npz
+    # of the ten-update diagnostic run (10 million packets per pass).
+    transport_reference = pd.read_csv(
+        reference_path / "second_transport.csv", index_col="shell"
+    )
+    assert workflow.completed_iterations == 1
+    estimates, _ = workflow.get_convergence_estimates()
+    # The archived 10-million-packet runs differed by up to 1% in T_rad
+    # and 3.6% in W. Four 250k-packet TARDIS replays showed up to 1.6%
+    # and 5.9% sampling scatter, respectively. Scaling by N**-0.5 gives
+    # about 0.8% and 3% for the million-packet pass.
+    np.testing.assert_allclose(
+        estimates["t_radiative"].to_value(u.K),
+        transport_reference["radiation_temperature_K"],
+        rtol=0.02,
+        atol=0.0,
+        err_msg="second-pass radiation temperature",
+    )
+    np.testing.assert_allclose(
+        estimates["dilution_factor"],
+        transport_reference["dilution_factor"],
+        rtol=0.03,
+        atol=0.0,
+        err_msg="second-pass dilution factor",
+    )

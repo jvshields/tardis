@@ -20,6 +20,7 @@ from tardis.plasma.equilibrium.solver import (
 from tardis.plasma.nonthermal.pynonthermal_solver import (
     NonthermalPlasmaState,
 )
+from tardis.plasma.properties.ion_population import RadiationFieldCorrection
 from tardis.plasma.radiation_field import DilutePlanckianRadiationField
 from tardis.transport.montecarlo.estimators import init_estimators_continuum
 from tardis.transport.montecarlo.estimators.mc_rad_field_solver import (
@@ -309,7 +310,9 @@ def test_helium_optical_convergence_requires_current_levels_and_resets_holds(
     workflow.convergence_solvers = {
         "t_inner": SimpleNamespace(get_convergence_status=lambda *args: True)
     }
-    workflow.convergence_strategy = SimpleNamespace(hold_iterations=1)
+    workflow.convergence_strategy = SimpleNamespace(
+        hold_iterations=1, stop_if_converged=True
+    )
     workflow.consecutive_converges_count = 7
     equilibrium = FixedEquilibriumSolver().solve(
         None, None, None, pd.DataFrame([[0.5], [0.5]])
@@ -326,6 +329,9 @@ def test_helium_optical_convergence_requires_current_levels_and_resets_holds(
         )
         workflow.plasma_coupling_solver.last_result = result
         workflow.converged = workflow.check_convergence({"t_inner": 1.0})
+        if not workflow.check_plasma_convergence():
+            workflow.converged = False
+            workflow.consecutive_converges_count = 0
         outcomes.append(workflow.converged)
         counts.append(workflow.consecutive_converges_count)
         if workflow.converged:
@@ -1566,6 +1572,7 @@ def test_specialized_optical_workflow_uses_continuum_macro_atom() -> None:
 @pytest.fixture
 def helium_optical_workflow(
     tardis_regression_path: Path,
+    request: pytest.FixtureRequest,
 ) -> NonthermalHeliumOpticalWorkflow:
     """Construct the three-shell H/He optical owner without Monte Carlo."""
     config = Configuration.from_yaml(
@@ -1585,6 +1592,7 @@ def helium_optical_workflow(
         continuum_interaction_species=("He I",),
         show_progress_bars=False,
         log_level="ERROR",
+        chi_0_species=getattr(request, "param", (20, 2)),
     )
 
 
@@ -1672,8 +1680,16 @@ def test_helium_explicit_transport_refreshes_evaluator_estimators(
         npt.assert_allclose(
             np.asarray(actual), expected[edge_positions], rtol=1e-12, atol=0.0
         )
+    workflow.initialize_spectrum_solver(opacity_states)
+    assert workflow.spectrum_solver.transport_state is workflow.transport_state
+    luminosity = workflow.spectrum_solver.montecarlo_emitted_luminosity.value
+    assert np.isfinite(luminosity).all()
+    assert luminosity.sum() > 0.0
 
 
+@pytest.mark.parametrize(
+    "helium_optical_workflow", [(20, 2), (1, 1)], indirect=True
+)
 def test_helium_evaluator_constructs_nebular_background(
     helium_optical_workflow: NonthermalHeliumOpticalWorkflow,
 ) -> None:
@@ -1690,6 +1706,13 @@ def test_helium_evaluator_constructs_nebular_background(
     evaluator = workflow.build_helium_evaluator(state, FixedRateState(), (2, 0))
     background = evaluator.dilute_radiation
     assert background is not None
+    assert background.chi_0_species == workflow.chi_0_species
+    assert (
+        workflow.plasma_solver_factory.property_kwargs[
+            RadiationFieldCorrection
+        ]["chi_0_species"]
+        == background.chi_0_species
+    )
     npt.assert_array_equal(
         background.radiation_temperature,
         np.asarray(workflow.plasma_solver.t_rad),

@@ -66,8 +66,12 @@ class RateMatrix:
         species: tuple[int, int],
         line_index: pd.Index,
         fixed_bound_bound_rates: pd.DataFrame | None = None,
+        collisional_rate_coefficients: pd.DataFrame | None = None,
     ) -> tuple[BoundBoundMatrixRates, ...]:
         """Prepare transition arrays for every shell of one species.
+
+        Rows of ``j_blues`` follow ``line_index``. Only lines of species held
+        by the radiative rate solver are used.
 
         Parameters
         ----------
@@ -82,6 +86,9 @@ class RateMatrix:
         fixed_bound_bound_rates : pandas.DataFrame, optional
             Direct transition rates in inverse seconds. These rates are not
             scaled by electron density or Sobolev escape probability.
+        collisional_rate_coefficients : pandas.DataFrame, optional
+            Output of ``electron_rate_solver.solve`` at the temperatures of
+            ``thermal_electron_energy_distribution``. Calculated when omitted.
 
         Returns
         -------
@@ -100,9 +107,11 @@ class RateMatrix:
         radiative_rates = self.radiative_rate_solver.solve(
             j_blues.iloc[solver_line_idx]
         )
-        collisional_rates = self.electron_rate_solver.solve(
-            thermal_electron_energy_distribution.temperature
-        )
+        if collisional_rate_coefficients is None:
+            collisional_rate_coefficients = self.electron_rate_solver.solve(
+                thermal_electron_energy_distribution.temperature
+            )
+        collisional_rates = collisional_rate_coefficients
         radiative_species_mask = (
             radiative_rates.index.get_level_values("atomic_number")
             == species[0]

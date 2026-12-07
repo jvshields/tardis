@@ -104,3 +104,4 @@ class DiluteRadiationInputs:
     level_boltzmann_factor: pd.DataFrame
     partition_function: pd.DataFrame
     delta_treatment: float | None
+    chi_0_species: tuple[int, int] = (20, 2)

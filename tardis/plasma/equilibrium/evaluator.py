@@ -75,6 +75,7 @@ from tardis.transport.montecarlo.estimators.estimators_continuum import (
 )
 
 logger = logging.getLogger(__name__)
+LEVEL_RESIDUAL_LIMIT = 1.0e-8
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class PlasmaEquilibriumEvaluation:
     species_absolute_level_budgets: (
         Mapping[tuple[int, int], pd.DataFrame] | None
     ) = None
+    relative_trial_level_residual: pd.DataFrame | None = None
 
 
 def calculate_lte_populations(
@@ -359,6 +361,7 @@ class SolvedLevelState:
     trial_level_residual: pd.DataFrame
     species_index: pd.MultiIndex
     bound_bound_rates: tuple[BoundBoundMatrixRates, ...]
+    relative_trial_level_residual: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -413,7 +416,7 @@ class PlasmaEquilibriumEvaluator:
         case_b_species: Collection[tuple[int, int]] | None = None,
         time_explosion: u.Quantity | None = None,
         background_level_population_fraction: pd.DataFrame | None = None,
-        level_residual_tolerance: float = 1.0e-8,
+        level_residual_tolerance: float = LEVEL_RESIDUAL_LIMIT,
         dilute_radiation: DiluteRadiationInputs | None = None,
         absolute_level_population_tolerance: float = 0.0,
         additional_species_shell_densities: Mapping[
@@ -695,7 +698,8 @@ class PlasmaEquilibriumEvaluator:
         dilution_factor = self.dilute_radiation.dilution_factor
         beta_radiation = BetaRadiation(None).calculate(radiation_temperature)
         radiation_field_correction = RadiationFieldCorrection(
-            delta_treatment=self.dilute_radiation.delta_treatment
+            delta_treatment=self.dilute_radiation.delta_treatment,
+            chi_0_species=self.dilute_radiation.chi_0_species,
         ).calculate(
             dilution_factor,
             self.ionization_data,
@@ -1460,6 +1464,7 @@ class PlasmaEquilibriumEvaluator:
         ionized_to_neutral_ratios: list[float] = []
         trial_escape_probabilities: list[npt.NDArray[np.float64]] = []
         trial_residuals: list[npt.NDArray[np.float64]] = []
+        relative_trial_residuals: list[npt.NDArray[np.float64]] = []
         full_population = pd.DataFrame(
             np.column_stack(
                 [
@@ -1529,6 +1534,7 @@ class PlasmaEquilibriumEvaluator:
                     np.ones(len(sobolev_inputs.line_index))
                 )
                 trial_residuals.append(np.zeros_like(seed))
+                relative_trial_residuals.append(np.zeros_like(seed))
                 continue
             if self._is_additional_level_context and seed.sum() == 0.0:
                 seed = np.zeros_like(seed)
@@ -1548,6 +1554,20 @@ class PlasmaEquilibriumEvaluator:
             ionized_to_neutral_ratios.append(shell_result[1])
             trial_escape_probabilities.append(shell_result[2])
             trial_residuals.append(shell_result[3])
+            relative_trial_residuals.append(
+                self._calculate_level_state(
+                    shell_idx,
+                    trial_density.iloc[shell_idx],
+                    electron_temperature[shell_idx],
+                    shell_result[0],
+                    continuum_rates,
+                    population_geometry,
+                    sobolev_inputs,
+                    bound_bound_rates=prepared_bound_bound_rates[shell_idx],
+                    normalize_residual=True,
+                    replace_normalization_row=False,
+                )[0]
+            )
 
         columns = self.elemental_number_density.columns
         return SolvedLevelState(
@@ -1569,6 +1589,11 @@ class PlasmaEquilibriumEvaluator:
             ),
             species_index,
             prepared_bound_bound_rates,
+            pd.DataFrame(
+                np.asarray(relative_trial_residuals).T,
+                index=species_index,
+                columns=columns,
+            ),
         )
 
     def _solve_charge_population(
@@ -2591,10 +2616,14 @@ class PlasmaEquilibriumEvaluator:
         normalized_population = level_state.normalized_population
         trial_escape_probability = level_state.trial_escape_probability
         trial_level_residual = level_state.trial_level_residual
+        relative_trial_level_residual = (
+            level_state.relative_trial_level_residual
+        )
         species_budgets = None
         if level_contexts:
             normalized_populations = [normalized_population]
             trial_level_residuals = [trial_level_residual]
+            relative_trial_level_residuals = [relative_trial_level_residual]
             final_residuals = [final_residual]
             relative_level_residuals = [relative_level_residual]
             trial_escape_probability = trial_escape_probability.copy()
@@ -2607,6 +2636,9 @@ class PlasmaEquilibriumEvaluator:
             for context, state, context_thermal in level_contexts:
                 normalized_populations.append(state.normalized_population)
                 trial_level_residuals.append(state.trial_level_residual)
+                relative_trial_level_residuals.append(
+                    state.relative_trial_level_residual
+                )
                 line_mask = trial_escape_probability.index.droplevel(
                     ["level_number_lower", "level_number_upper"]
                 ).isin([context.equilibrium_species])
@@ -2648,6 +2680,9 @@ class PlasmaEquilibriumEvaluator:
                 normalized_populations
             ).sort_index()
             trial_level_residual = pd.concat(trial_level_residuals).sort_index()
+            relative_trial_level_residual = pd.concat(
+                relative_trial_level_residuals
+            ).sort_index()
             final_residual = pd.concat(final_residuals).sort_index()
             relative_level_residual = pd.concat(
                 relative_level_residuals
@@ -2698,6 +2733,7 @@ class PlasmaEquilibriumEvaluator:
             relative_level_residual,
             absolute_level_budget,
             species_budgets,
+            relative_trial_level_residual,
         )
         self.last_level_snapshot = LevelClosureSnapshot(
             evaluation,

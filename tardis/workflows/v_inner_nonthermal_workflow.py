@@ -145,6 +145,7 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
         continuum_interaction_species: Collection[str] = ("He I", "He II"),
         case_b_species: Collection[tuple[int, int]] = (),
         include_hydrogen: bool = False,
+        chi_0_species: tuple[int, int] = (20, 2),
     ) -> Self:
         """Allocate without a second plasma initialization by the HDF mixin.
 
@@ -171,6 +172,7 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
         continuum_interaction_species: Collection[str] = ("He I", "He II"),
         case_b_species: Collection[tuple[int, int]] = (),
         include_hydrogen: bool = False,
+        chi_0_species: tuple[int, int] = (20, 2),
     ) -> None:
         """Initialize optical transport and its moving-boundary state."""
         super().__init__(
@@ -185,6 +187,7 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
             continuum_interaction_species=continuum_interaction_species,
             case_b_species=case_b_species,
             include_hydrogen=include_hydrogen,
+            chi_0_species=chi_0_species,
         )
         self.first_shell_idx = first_shell_idx
         self.high_energy_idx_offset = high_energy_idx_offset
@@ -356,12 +359,12 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
             )
 
     def _transport(
-        self, real_packet_count: int, virtual_packet_count: int = 0
-    ) -> npt.NDArray[np.float64] | None:
+        self, real_packet_count: int, record_full_histories: bool = False
+    ) -> None:
         """Take an optical pass and bind its estimators to the active geometry."""
         self.opacity_states = self.solve_opacity()
-        energies = self.solve_montecarlo(
-            self.opacity_states, real_packet_count, virtual_packet_count
+        self.solve_montecarlo(
+            self.opacity_states, real_packet_count, record_full_histories
         )
         if self.transport_state is self._transport_state_for_grid:
             raise RuntimeError(
@@ -370,7 +373,6 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
         self._transport_state_for_grid = self.transport_state
         self._transport_grid_generation = self._grid_generation
         self._check_transport_geometry()
-        return energies
 
     def _store_active_plasma(self) -> None:
         """Store the pre-transport state in the original cell slots."""
@@ -433,6 +435,7 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
             estimates, radiation = self.get_convergence_estimates()
             if self.convergence_plots is not None:
                 self.convergence_plots.update()
+            radiation_converged = self.check_convergence(estimates)
             self.solve_simulation_state(estimates)
             self._check_transport_geometry()
             self.solve_plasma(radiation)
@@ -484,8 +487,8 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
                 decision.status,
                 updated_decision.status,
             )
-            if self.boundary_converged:
-                self.converged = self.check_convergence(estimates)
+            if self.boundary_converged and self.check_plasma_convergence():
+                self.converged = radiation_converged
             else:
                 self.consecutive_converges_count = 0
                 self.converged = False
@@ -498,8 +501,12 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
             logger.warning(
                 "Moving-boundary workflow has not converged; taking the final spectrum pass."
             )
-        energies = self._transport(
-            self.final_iteration_packet_count, self.virtual_packet_count
+        self._transport(
+            self.final_iteration_packet_count,
+            record_full_histories=(
+                self.virtual_packet_count > 0
+                and self.supports_virtual_packet_spectrum
+            ),
         )
         self._store_active_plasma()
         self.reshape_plasma_state_store(self.completed_iterations)
@@ -509,7 +516,7 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
                 export_convergence_plots=self.export_convergence_plots,
                 last=True,
             )
-        self.initialize_spectrum_solver(self.opacity_states, energies)
+        self.initialize_spectrum_solver(self.opacity_states)
 
 
 class VInnerNonthermalHeliumWorkflow:
@@ -534,6 +541,7 @@ class VInnerNonthermalHeliumWorkflow:
         continuum_interaction_species: Collection[str] = ("He I", "He II"),
         case_b_species: Collection[tuple[int, int]] = (),
         include_hydrogen: bool = False,
+        chi_0_species: tuple[int, int] = (20, 2),
     ) -> None:
         """Construct an optical owner at the admissible edge nearest a guess.
 
@@ -574,6 +582,9 @@ class VInnerNonthermalHeliumWorkflow:
             Species whose direct ground-state recombination is suppressed.
         include_hydrogen : bool, optional
             Include H I in the explicit nonthermal equilibrium when present.
+        chi_0_species : tuple of int, optional
+            Upper-ion index of the nebular reference threshold: (20, 2) for
+            Ca II (default) or (1, 1) for H I.
         """
         # Import after SimulationState's module has finished initialization.
         from tardis.io.model.parse_composition_configuration import (  # noqa: PLC0415
@@ -795,6 +806,7 @@ class VInnerNonthermalHeliumWorkflow:
             continuum_interaction_species=continuum_interaction_species,
             case_b_species=case_b_species,
             include_hydrogen=include_hydrogen,
+            chi_0_species=chi_0_species,
         )
         required_elements = element_fractions.index[
             (element_fractions.iloc[:, optical_cells] > 0).any(axis=1)
