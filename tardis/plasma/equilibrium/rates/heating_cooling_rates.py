@@ -24,7 +24,6 @@ class BoundFreeThermalRates:
     def __init__(
         self,
         photoionization_cross_sections: pd.DataFrame,
-        *,
         retain_hydrogen_ground: bool = False,
     ) -> None:
         """Initialize the solver.

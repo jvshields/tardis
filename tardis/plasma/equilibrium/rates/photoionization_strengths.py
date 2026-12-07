@@ -22,7 +22,6 @@ class SpontaneousRecombinationCoeffSolver:
     def __init__(
         self,
         photoionization_cross_sections: pd.DataFrame,
-        *,
         retain_hydrogen_ground: bool = False,
     ) -> None:
         """Store cross sections and the optional physical H I ground channel.

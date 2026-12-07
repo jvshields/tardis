@@ -115,8 +115,27 @@ class OpticalPlasma(Protocol):
     partition_function: pd.DataFrame
     number_density: pd.DataFrame
 
-    def update(self, **kwargs: object) -> None:
-        """Commit an accepted plasma state."""
+    def update(
+        self,
+        *,
+        electron_densities: pd.Series,
+        ion_number_density: pd.DataFrame,
+        level_number_density: pd.DataFrame,
+        link_t_rad_t_electron: npt.NDArray[np.float64],
+    ) -> None:
+        """Commit an accepted plasma state.
+
+        Parameters
+        ----------
+        electron_densities : pandas.Series
+            Accepted electron number density per shell, in cm^-3.
+        ion_number_density : pandas.DataFrame
+            Accepted ion number densities by shell, in cm^-3.
+        level_number_density : pandas.DataFrame
+            Accepted level number densities by shell, in cm^-3.
+        link_t_rad_t_electron : numpy.typing.NDArray[np.float64]
+            Ratio of electron temperature to radiation temperature per shell.
+        """
 
 
 class OpticalSimulationState(Protocol):
@@ -1895,7 +1914,6 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         csvy: bool = False,
         continuum_interaction_species: Collection[str] = ("He I", "He II"),
         case_b_species: Collection[tuple[int, int]] = (),
-        *,
         include_hydrogen: bool = False,
     ) -> None:
         """Initialize continuum transport and helium equilibrium.
@@ -2121,10 +2139,8 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
                 plasma.electron_densities,
                 plasma.t_electrons,
                 stimulated_cooling,
-                **(
-                    {"excluded_collision_approximation_species": ((1, 0),)}
-                    if self.include_hydrogen
-                    else {}
+                excluded_collision_approximation_species=(
+                    ((1, 0),) if self.include_hydrogen else ()
                 ),
             )
         )

@@ -55,7 +55,6 @@ class ContinuumMacroAtomState:
         electron_densities: pd.Series,
         t_electrons: npt.ArrayLike,
         stimulated_recombination_cooling_estimator: pd.DataFrame | None = None,
-        *,
         excluded_collision_approximation_species: tuple[
             tuple[int, int], ...
         ] = (),
@@ -328,7 +327,7 @@ def _normalize_cooling_rates(
 
 
 def _macro_atom_collisional_index(
-    index: pd.MultiIndex, *, swap_src_dest_levels: bool = False
+    index: pd.MultiIndex, swap_src_dest_levels: bool = False
 ) -> pd.MultiIndex:
     """Use the transition index names expected by macro-atom kernels.
 

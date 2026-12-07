@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection, Mapping
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -127,8 +128,28 @@ def _select_boundary(
 class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
     """Specialize optical iteration and rebuild state only on an edge move."""
 
-    def __new__(cls, *args: object, **kwargs: object) -> Self:
-        """Allocate without a second plasma initialization by the HDF mixin."""
+    def __new__(
+        cls,
+        configuration: Configuration,
+        first_shell_idx: int,
+        high_energy_idx_offset: int,
+        plasma_coupling_solver: NonthermalHeliumPlasmaSolver,
+        mean_optical_depth: str,
+        target_optical_depth: float,
+        enable_virtual_packet_logging: bool = False,
+        log_level: str | None = None,
+        specific_log_level: str | None = None,
+        show_progress_bars: bool = True,
+        show_convergence_plots: bool = False,
+        convergence_plots_kwargs: Mapping[str, object] | None = None,
+        continuum_interaction_species: Collection[str] = ("He I", "He II"),
+        case_b_species: Collection[tuple[int, int]] = (),
+        include_hydrogen: bool = False,
+    ) -> Self:
+        """Allocate without a second plasma initialization by the HDF mixin.
+
+        The constructor arguments are consumed by ``__init__`` only.
+        """
         instance = object.__new__(cls)
         instance.optional_hdf_properties = []
         return instance
@@ -141,9 +162,30 @@ class _MovingNonthermalOpticalWorkflow(NonthermalHeliumOpticalWorkflow):
         plasma_coupling_solver: NonthermalHeliumPlasmaSolver,
         mean_optical_depth: str,
         target_optical_depth: float,
-        **optical_options: object,
+        enable_virtual_packet_logging: bool = False,
+        log_level: str | None = None,
+        specific_log_level: str | None = None,
+        show_progress_bars: bool = True,
+        show_convergence_plots: bool = False,
+        convergence_plots_kwargs: Mapping[str, object] | None = None,
+        continuum_interaction_species: Collection[str] = ("He I", "He II"),
+        case_b_species: Collection[tuple[int, int]] = (),
+        include_hydrogen: bool = False,
     ) -> None:
-        super().__init__(configuration, csvy=True, **optical_options)
+        """Initialize optical transport and its moving-boundary state."""
+        super().__init__(
+            configuration,
+            enable_virtual_packet_logging=enable_virtual_packet_logging,
+            log_level=log_level,
+            specific_log_level=specific_log_level,
+            show_progress_bars=show_progress_bars,
+            show_convergence_plots=show_convergence_plots,
+            convergence_plots_kwargs=convergence_plots_kwargs,
+            csvy=True,
+            continuum_interaction_species=continuum_interaction_species,
+            case_b_species=case_b_species,
+            include_hydrogen=include_hydrogen,
+        )
         self.first_shell_idx = first_shell_idx
         self.high_energy_idx_offset = high_energy_idx_offset
         self.plasma_coupling_solver = plasma_coupling_solver
@@ -479,11 +521,19 @@ class VInnerNonthermalHeliumWorkflow:
         high_energy_workflow: TARDISHEWorkflow,
         plasma_coupling_solver: NonthermalHeliumPlasmaSolver,
         high_energy_settings: HighEnergySettings,
-        *,
         photospheric_velocity_guess: u.Quantity,
         mean_optical_depth: str = "rosseland",
         target_optical_depth: float = 2 / 3,
-        **optical_options: object,
+        enable_virtual_packet_logging: bool = False,
+        log_level: str | None = None,
+        specific_log_level: str | None = None,
+        show_progress_bars: bool = True,
+        show_convergence_plots: bool = False,
+        convergence_plots_kwargs: Mapping[str, object] | None = None,
+        csvy: bool = True,
+        continuum_interaction_species: Collection[str] = ("He I", "He II"),
+        case_b_species: Collection[tuple[int, int]] = (),
+        include_hydrogen: bool = False,
     ) -> None:
         """Construct an optical owner at the admissible edge nearest a guess.
 
@@ -504,9 +554,26 @@ class VInnerNonthermalHeliumWorkflow:
             Existing Sobolev-plus-Thomson mean: "rosseland" or "planck".
         target_optical_depth : float, optional
             Positive optical-depth target, defaulting to 2/3.
-        **optical_options : object
-            Options accepted by the fixed-boundary nonthermal optical owner.
-            CSVY input is required and selected automatically.
+        enable_virtual_packet_logging : bool, optional
+            Enable virtual-packet logging.
+        log_level : str, optional
+            Global workflow log level.
+        specific_log_level : str, optional
+            Component-specific workflow log level.
+        show_progress_bars : bool, optional
+            Display progress bars.
+        show_convergence_plots : bool, optional
+            Display convergence plots.
+        convergence_plots_kwargs : collections.abc.Mapping, optional
+            Convergence-plot configuration.
+        csvy : bool, optional
+            Must be True; the moving workflow requires CSVY optical input.
+        continuum_interaction_species : collections.abc.Collection of str, optional
+            Species whose photoionization data enter continuum transport.
+        case_b_species : collections.abc.Collection of tuple of int, optional
+            Species whose direct ground-state recombination is suppressed.
+        include_hydrogen : bool, optional
+            Include H I in the explicit nonthermal equilibrium when present.
         """
         # Import after SimulationState's module has finished initialization.
         from tardis.io.model.parse_composition_configuration import (  # noqa: PLC0415
@@ -525,7 +592,7 @@ class VInnerNonthermalHeliumWorkflow:
             raise ValueError(
                 "photospheric_velocity_guess must be a finite scalar."
             )
-        if optical_options.pop("csvy", True) is not True or not getattr(
+        if csvy is not True or not getattr(
             optical_configuration, "csvy_model", None
         ):
             raise ValueError(
@@ -693,7 +760,7 @@ class VInnerNonthermalHeliumWorkflow:
             )
         element_fractions = composition.elemental_mass_fraction
         if (
-            optical_options.get("include_hydrogen", False)
+            include_hydrogen
             and 1 in element_fractions.index
             and (element_fractions.loc[1].iloc[optical_cells] > 0).any()
             and not (
@@ -719,7 +786,15 @@ class VInnerNonthermalHeliumWorkflow:
             plasma_coupling_solver,
             mean_optical_depth,
             target_optical_depth,
-            **optical_options,
+            enable_virtual_packet_logging=enable_virtual_packet_logging,
+            log_level=log_level,
+            specific_log_level=specific_log_level,
+            show_progress_bars=show_progress_bars,
+            show_convergence_plots=show_convergence_plots,
+            convergence_plots_kwargs=convergence_plots_kwargs,
+            continuum_interaction_species=continuum_interaction_species,
+            case_b_species=case_b_species,
+            include_hydrogen=include_hydrogen,
         )
         required_elements = element_fractions.index[
             (element_fractions.iloc[:, optical_cells] > 0).any(axis=1)

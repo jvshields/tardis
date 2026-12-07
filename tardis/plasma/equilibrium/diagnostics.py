@@ -18,7 +18,6 @@ from tardis.plasma.equilibrium.evaluator import (
 def diagnose_level_closure(
     evaluator: PlasmaEquilibriumEvaluator,
     shell: Hashable,
-    *,
     resolve: bool = False,
 ) -> dict[str, pd.DataFrame]:
     """Compare inner closure with staged changes to the terminal state.
