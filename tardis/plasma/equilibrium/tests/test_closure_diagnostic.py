@@ -106,7 +106,7 @@ def closure_context(
     monkeypatch.setattr(evaluator, "_calculate_level_solution", level_solution)
     monkeypatch.setattr(
         evaluator,
-        "_solve_charge_population",
+        "_solve_charge_number_density",
         lambda *args: (
             context.ions.copy(deep=True),
             pd.Series([context.final_density], index=[17]),
@@ -164,8 +164,8 @@ def test_diagnostic_distinguishes_inner_and_ion_ratio_failure(
         np.array([1e4]),
         pd.DataFrame(context.fractions, columns=[17]),
     )
-    saved_levels = result.absolute_level_population.copy(deep=True)
-    saved_ions = result.ion_population.copy(deep=True)
+    saved_levels = result.absolute_level_number_density.copy(deep=True)
+    saved_ions = result.ion_number_density.copy(deep=True)
     report = diagnose_level_closure(evaluator, 17)
     assert report["context"].loc[17, "branch"] == (
         "inner_level_solve_open" if inner_open else "post_level_state_changed"
@@ -191,9 +191,11 @@ def test_diagnostic_distinguishes_inner_and_ion_ratio_failure(
         report["stages"].loc["terminal", "used_ion_ratio"], 1.0
     )
     pdt.assert_frame_equal(
-        result.absolute_level_population, saved_levels, check_exact=True
+        result.absolute_level_number_density, saved_levels, check_exact=True
     )
-    pdt.assert_frame_equal(result.ion_population, saved_ions, check_exact=True)
+    pdt.assert_frame_equal(
+        result.ion_number_density, saved_ions, check_exact=True
+    )
     assert evaluator.last_level_snapshot.evaluation is result
 
 
@@ -336,7 +338,7 @@ def test_diagnostic_default_never_calls_global_or_level_solvers(
     for name in [
         "evaluate",
         "_calculate_level_solution",
-        "_solve_charge_population",
+        "_solve_charge_number_density",
         "calculate_continuum_coefficients",
     ]:
         monkeypatch.setattr(context.evaluator, name, forbid_solve)
@@ -388,9 +390,9 @@ def test_diagnostic_resolves_only_requested_shell_and_keeps_snapshot(
     )
     replacements = {}
     for name in [
-        "normalized_population",
-        "absolute_level_population",
-        "ion_population",
+        "fractional_number_density",
+        "absolute_level_number_density",
+        "ion_number_density",
         "relative_level_residual",
         "trial_beta_sobolev",
         "beta_sobolev",

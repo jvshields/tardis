@@ -12,7 +12,6 @@ where test data is prepared in fixtures and regression data is used for validati
 # from copy import deepcopy
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -370,19 +369,24 @@ def test_direct_continuum_macro_atom_compiles_for_transport(
         inputs["electron_densities"],
     )
     shell_count = len(inputs["electron_densities"])
-    continuum_state = SimpleNamespace(
-        bf_threshold_list_nu=pd.Series([1.0]),
-        p_fb_deactivation=pd.DataFrame(np.zeros((1, shell_count))),
-        phot_nus=pd.Series([1.0]),
-        photo_ion_block_references=np.array([0], dtype=np.int64),
-        photo_ion_nu_threshold_mins=pd.Series([1.0]),
-        photo_ion_nu_threshold_maxs=pd.Series([2.0]),
-        chi_bf=pd.DataFrame(np.zeros((1, shell_count))),
-        x_sect=pd.Series([0.0]),
+    level_index = pd.MultiIndex.from_tuples([(1, 0, 0)])
+    frequency_index = level_index.repeat(2)
+    zeros = pd.DataFrame(np.zeros((2, shell_count)), index=frequency_index)
+    continuum_state = ContinuumOpacityState(
+        nu_i=pd.Series([1.0], index=level_index),
+        level2continuum_idx=pd.Series([0], index=level_index),
+        p_fb_deactivation=pd.DataFrame(
+            np.zeros((1, shell_count)), index=level_index
+        ),
+        photo_ion_cross_sections=pd.DataFrame(
+            {"nu": [1.0, 2.0], "x_sect": [0.0, 0.0]}, index=frequency_index
+        ),
+        chi_bf=zeros,
         ff_cooling_factor=np.ones(shell_count),
-        emissivities=pd.DataFrame(np.zeros((1, shell_count))),
-        photo_ion_activation_idx=pd.Series([0], dtype=np.int64),
-        level2continuum_idx=pd.Series([0]),
+        fb_emission_cdf=zeros,
+        photo_ion_idx=pd.DataFrame(
+            {"destination_level_idx": [0]}, index=level_index
+        ),
     )
     opacity_state = OpacityState(
         inputs["electron_densities"],
@@ -392,11 +396,9 @@ def test_direct_continuum_macro_atom_compiles_for_transport(
         inputs["beta_sobolevs"],
     )
     numba_state = opacity_state.to_numba(
-        macro_state, "macroatom", continuum_processes_enabled=True
+        macro_state, "macroatom", continuum_state=continuum_state
     )
-    continuum_numba = ContinuumOpacityState.to_numba(
-        continuum_state, np.full(shell_count, 6000.0), macro_state
-    )
+    continuum_numba = numba_state.continuum
 
     assert continuum_numba.absorbing_markov_probabilities.shape == (
         shell_count,

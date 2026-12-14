@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import root
 
 from tardis.plasma.equilibrium.evaluator import (
-    calculate_nlte_level_population_residual,
+    calculate_nlte_level_number_density_residual,
 )
 from tardis.plasma.equilibrium.inputs import (
     BoundBoundMatrixRates,
@@ -79,7 +79,7 @@ def test_normalization_row_excludes_recombination_source(
         np.array([3.0, 5.0]) * rate_scale,
         -np.diag(ionization),
     )
-    residual, _, ratio = calculate_nlte_level_population_residual(
+    residual, _, ratio = calculate_nlte_level_number_density_residual(
         np.array([0.6, 0.5]),
         level_rates,
         None,
@@ -132,7 +132,7 @@ def test_reduced_two_level_solution_preserves_normalization(
     def calculate_residual(
         fractions: npt.NDArray[np.float64],
     ) -> npt.NDArray[np.float64]:
-        return calculate_nlte_level_population_residual(
+        return calculate_nlte_level_number_density_residual(
             fractions,
             level_rates,
             None,

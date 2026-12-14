@@ -32,7 +32,7 @@ from tardis.opacities.tau_sobolev import (
 from tardis.plasma.assembly import PlasmaSolverFactory
 from tardis.plasma.equilibrium.evaluator import (
     PlasmaEquilibriumEvaluator,
-    calculate_lte_populations,
+    calculate_lte_number_densities,
 )
 from tardis.plasma.equilibrium.inputs import (
     ContinuumCoefficientState,
@@ -41,7 +41,9 @@ from tardis.plasma.equilibrium.inputs import (
     ShellNumberDensity,
     SobolevInputs,
 )
-from tardis.plasma.equilibrium.ion_populations import IonPopulationSolver
+from tardis.plasma.equilibrium.ion_number_densities import (
+    IonNumberDensitySolver,
+)
 from tardis.plasma.equilibrium.rate_matrix import (
     AnalyticIonRateMatrix,
     EstimatedIonRateMatrix,
@@ -61,7 +63,7 @@ from tardis.plasma.equilibrium.rates.heating_cooling_rates import (
 )
 from tardis.plasma.equilibrium.rates.radiative_rates import RadiativeRatesSolver
 from tardis.plasma.equilibrium.rates.util import (
-    reindex_ion_population_to_level_population,
+    reindex_ion_number_density_to_level_number_density,
 )
 from tardis.plasma.equilibrium.solver import (
     PlasmaEquilibriumSolution,
@@ -73,7 +75,7 @@ from tardis.plasma.nonthermal.pynonthermal_solver import (
     NonthermalPlasmaState,
     PynonthermalHeliumSolver,
 )
-from tardis.plasma.properties.ion_population import RadiationFieldCorrection
+from tardis.plasma.properties.ion_number_density import RadiationFieldCorrection
 from tardis.plasma.radiation_field import DilutePlanckianRadiationField
 from tardis.transport.montecarlo.configuration import montecarlo_globals
 from tardis.transport.montecarlo.estimators import init_estimators_continuum
@@ -1262,7 +1264,7 @@ class NonthermalHeliumPlasmaSolver:
             )
             equilibrium_time = perf_counter() - equilibrium_start
             evaluation = solution.evaluation
-            if evaluation.ion_population is None:
+            if evaluation.ion_number_density is None:
                 raise RuntimeError(
                     "The evaluator did not solve ion populations."
                 )
@@ -1274,9 +1276,11 @@ class NonthermalHeliumPlasmaSolver:
             candidate_temperature[solved_positions] = (
                 solution.electron_temperature
             )
-            candidate_ions.loc[:, solved_columns] = evaluation.ion_population
+            candidate_ions.loc[:, solved_columns] = (
+                evaluation.ion_number_density
+            )
             candidate_levels.loc[:, solved_columns] = (
-                evaluation.absolute_level_population
+                evaluation.absolute_level_number_density
             )
             candidate = CoupledPlasmaState(
                 candidate_density,
@@ -1345,8 +1349,12 @@ class NonthermalHeliumPlasmaSolver:
                     current_level_totals.where(current_level_totals != 0.0)
                 ),
             )
-            relaxed_ion_totals = reindex_ion_population_to_level_population(
-                relaxed_ions, candidate.level_number_density, next_higher=False
+            relaxed_ion_totals = (
+                reindex_ion_number_density_to_level_number_density(
+                    relaxed_ions,
+                    candidate.level_number_density,
+                    next_higher=False,
+                )
             )
             relaxed_levels = (candidate_fractions * relaxed_ion_totals).mask(
                 relaxed_ion_totals == 0.0, 0.0
@@ -2202,13 +2210,15 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             * const.h.cgs.value
             * damping
         )
-        ion_population = self.plasma_solver.ion_number_density
+        ion_number_density = self.plasma_solver.ion_number_density
         charge_squared = np.square(
-            ion_population.index.get_level_values("ion_number").to_numpy()
+            ion_number_density.index.get_level_values("ion_number").to_numpy()
         )
         free_free_denominator = (
             self.plasma_solver.electron_densities.to_numpy()
-            * ion_population.multiply(charge_squared, axis=0).sum().to_numpy()
+            * ion_number_density.multiply(charge_squared, axis=0)
+            .sum()
+            .to_numpy()
         )
         free_free_factor = np.divide(
             np.sqrt(self.plasma_solver.t_electrons),
@@ -2416,13 +2426,15 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
         electron_density = pd.Series(
             plasma_state.electron_density, index=shell_columns
         )
-        lte_ion_population, lte_level_population = calculate_lte_populations(
-            plasma.thermal_phi_lte.loc[:, shell_columns],
-            plasma.thermal_lte_partition_function.loc[:, shell_columns],
-            selected_number_density,
-            electron_density,
-            plasma.thermal_lte_level_boltzmann_factor.loc[:, shell_columns],
-            equilibrium_levels,
+        lte_ion_number_density, lte_level_number_density = (
+            calculate_lte_number_densities(
+                plasma.thermal_phi_lte.loc[:, shell_columns],
+                plasma.thermal_lte_partition_function.loc[:, shell_columns],
+                selected_number_density,
+                electron_density,
+                plasma.thermal_lte_level_boltzmann_factor.loc[:, shell_columns],
+                equilibrium_levels,
+            )
         )
 
         estimators = self._continuum_estimators
@@ -2468,7 +2480,7 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
                 plasma.phi.loc[:, shell_columns],
                 fixed_rates=fixed_rates,
             )
-        ion_population_solver = IonPopulationSolver(ion_rate_matrix)
+        ion_number_density_solver = IonNumberDensitySolver(ion_rate_matrix)
 
         collisional_index = rate_matrix_solver.electron_rate_solver.all_collisional_strengths_index
         lower_level_index = pd.MultiIndex.from_arrays(
@@ -2556,15 +2568,15 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             equilibrium_species,
             selected_number_density,
             maximum_electron_density,
-            ion_population_solver=ion_population_solver,
-            ion_population_arguments={
+            ion_number_density_solver=ion_number_density_solver,
+            ion_number_density_arguments={
                 "radiation_field": (
                     radiation_field if estimators is None else None
                 ),
                 "elemental_number_density": selected_number_density,
-                "lte_level_population": lte_level_population,
-                "lte_ion_population": lte_ion_population,
-                "estimated_ion_population": plasma_state.ion_number_density,
+                "lte_level_number_density": lte_level_number_density,
+                "lte_ion_number_density": lte_ion_number_density,
+                "estimated_ion_number_density": plasma_state.ion_number_density,
                 "partition_function": plasma.thermal_lte_partition_function.loc[
                     :, shell_columns
                 ],
@@ -2593,7 +2605,7 @@ class NonthermalHeliumOpticalWorkflow(StandardTARDISWorkflow):
             ),
             background_level_population_fraction=(
                 plasma.level_boltzmann_factor.loc[level_index, shell_columns]
-                / reindex_ion_population_to_level_population(
+                / reindex_ion_number_density_to_level_number_density(
                     plasma.partition_function.loc[:, shell_columns],
                     plasma.level_boltzmann_factor.loc[
                         level_index, shell_columns

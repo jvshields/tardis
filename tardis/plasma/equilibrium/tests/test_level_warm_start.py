@@ -411,9 +411,9 @@ def test_cache_invalidates_structural_context(
         # this isolates cache context, not a valid all-data plasma rebuild.
         evaluator.equilibrium_species = (2, 0)
     else:
-        evaluator.level_population_index = evaluator.level_population_index[
-            ::-1
-        ]
+        evaluator.level_number_density_index = (
+            evaluator.level_number_density_index[::-1]
+        )
     original = np.linalg.solve
     calls = []
 

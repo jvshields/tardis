@@ -33,7 +33,7 @@ class EquilibriumEvaluation(Protocol):
 
     electron_residual: pd.Series | None
     fractional_heating: pd.Series | None
-    normalized_population: pd.DataFrame
+    fractional_number_density: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ class PlasmaEquilibriumSolver:
             evaluation, "species_absolute_level_budgets", None
         )
         if species_budgets is not None:
-            population = getattr(evaluation, "normalized_population", None)
+            population = getattr(evaluation, "fractional_number_density", None)
             if population is not None and (
                 not relative.index.equals(population.index)
                 or not relative.columns.equals(population.columns)
@@ -504,7 +504,7 @@ class PlasmaEquilibriumSolver:
         terminal_evaluation = evaluator.evaluate(
             electron_density,
             electron_temperature,
-            seed_evaluation.normalized_population,
+            seed_evaluation.fractional_number_density,
         )
         terminal_evaluation_count = 2
         level_tolerance = getattr(
@@ -548,7 +548,7 @@ class PlasmaEquilibriumSolver:
                 electron_density, electron_temperature, terminal_evaluation
             )
             terminal_evaluation_count += 1
-            level_seed = terminal_evaluation.normalized_population
+            level_seed = terminal_evaluation.fractional_number_density
             outer_residual = np.asarray(
                 terminal_evaluation.electron_residual, dtype=np.float64
             )
@@ -639,7 +639,7 @@ class PlasmaEquilibriumSolver:
         # Validate available physical fields without expanding the minimum
         # evaluator protocol. These are arithmetic consistency checks, not
         # looser kinetic acceptance or a population floor.
-        population = terminal_evaluation.normalized_population
+        population = terminal_evaluation.fractional_number_density
         for field, values in (
             ("electron_density", electron_density),
             ("electron_temperature", electron_temperature),
@@ -671,9 +671,9 @@ class PlasmaEquilibriumSolver:
             64.0 * np.finfo(float).eps * max(len(population), 1)
         )
         for field in (
-            "normalized_population",
-            "absolute_level_population",
-            "ion_population",
+            "fractional_number_density",
+            "absolute_level_number_density",
+            "ion_number_density",
             "tau_sobolev",
             "beta_sobolev",
         ):
@@ -707,8 +707,10 @@ class PlasmaEquilibriumSolver:
             raise RuntimeError(
                 "Plasma equilibrium solve returned invalid population normalization."
             )
-        ions = getattr(terminal_evaluation, "ion_population", None)
-        levels = getattr(terminal_evaluation, "absolute_level_population", None)
+        ions = getattr(terminal_evaluation, "ion_number_density", None)
+        levels = getattr(
+            terminal_evaluation, "absolute_level_number_density", None
+        )
         if ions is not None and levels is not None:
             level_groups = levels.groupby(level=["atomic_number", "ion_number"])
             level_totals = level_groups.sum()

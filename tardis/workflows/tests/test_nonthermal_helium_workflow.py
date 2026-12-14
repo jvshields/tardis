@@ -20,7 +20,7 @@ from tardis.plasma.equilibrium.solver import (
 from tardis.plasma.nonthermal.pynonthermal_solver import (
     NonthermalPlasmaState,
 )
-from tardis.plasma.properties.ion_population import RadiationFieldCorrection
+from tardis.plasma.properties.ion_number_density import RadiationFieldCorrection
 from tardis.plasma.radiation_field import DilutePlanckianRadiationField
 from tardis.transport.montecarlo.estimators import init_estimators_continuum
 from tardis.transport.montecarlo.estimators.mc_rad_field_solver import (
@@ -104,12 +104,12 @@ class FixedEquilibriumSolver:
             names=["atomic_number", "ion_number", "level_number"],
         )
         evaluation = SimpleNamespace(
-            ion_population=pd.DataFrame(
+            ion_number_density=pd.DataFrame(
                 np.tile([[6.0e8], [4.0e8]], shell_count),
                 index=ion_index,
                 columns=shell_columns,
             ),
-            absolute_level_population=pd.DataFrame(
+            absolute_level_number_density=pd.DataFrame(
                 np.tile([[4.0e8], [2.0e8]], shell_count),
                 index=level_index,
                 columns=shell_columns,
@@ -395,14 +395,14 @@ def test_coupling_canonicalizes_underflowed_nickel_parent(
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
             evaluation = solution.evaluation
-            evaluation.ion_population.loc[(28, 7), :] = 1.0e4
+            evaluation.ion_number_density.loc[(28, 7), :] = 1.0e4
             quantum = np.nextafter(0.0, 1.0)
-            evaluation.ion_population.loc[(28, 8), :] = (
+            evaluation.ion_number_density.loc[(28, 8), :] = (
                 26 * quantum if represented_candidate else quantum
             )
-            evaluation.absolute_level_population.loc[(28, 7, 0), :] = 1.0e4
+            evaluation.absolute_level_number_density.loc[(28, 7, 0), :] = 1.0e4
             for level_number in range(26):
-                evaluation.absolute_level_population.loc[
+                evaluation.absolute_level_number_density.loc[
                     (28, 8, level_number), :
                 ] = quantum if represented_candidate else 0.0
             evaluations.append(evaluation)
@@ -466,7 +466,7 @@ def test_coupling_canonicalizes_underflowed_nickel_parent(
     )
     for evaluation in evaluations:
         npt.assert_equal(
-            evaluation.ion_population.loc[(28, 8), 36],
+            evaluation.ion_number_density.loc[(28, 8), 36],
             26 * quantum if represented_candidate else quantum,
         )
 
@@ -496,11 +496,11 @@ def test_nonthermal_rejects_nonfinite_levels_at_first_boundary(
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
             if stage == "relaxed":
-                solution.evaluation.absolute_level_population.loc[
+                solution.evaluation.absolute_level_number_density.loc[
                     (2, 1, 0), :
                 ] = 0.0
             else:
-                solution.evaluation.absolute_level_population.loc[
+                solution.evaluation.absolute_level_number_density.loc[
                     (2, 0, 1), 0
                 ] = np.nan
             return solution
@@ -568,12 +568,12 @@ def test_adaptive_ion_relaxation_removes_constant_candidate_tail(
             self, *args: object, **kwargs: object
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
-            solution.evaluation.ion_population.loc[(3, 0), :] = 0.0
-            solution.evaluation.ion_population.loc[(3, 1), :] = 1.0
-            solution.evaluation.absolute_level_population.loc[(3, 0, 0), :] = (
+            solution.evaluation.ion_number_density.loc[(3, 0), :] = 0.0
+            solution.evaluation.ion_number_density.loc[(3, 1), :] = 1.0
+            solution.evaluation.absolute_level_number_density.loc[(3, 0, 0), :] = (
                 0.0
             )
-            solution.evaluation.absolute_level_population.loc[(3, 1, 0), :] = (
+            solution.evaluation.absolute_level_number_density.loc[(3, 1, 0), :] = (
                 1.0
             )
             return solution
@@ -838,13 +838,13 @@ def test_nonthermal_default_prescribes_temperature_before_rate_refresh() -> (
                         index=level_seed.columns,
                     )
                 ),
-                normalized_population=level_seed,
-                ion_population=pd.DataFrame(
+                fractional_number_density=level_seed,
+                ion_number_density=pd.DataFrame(
                     [[6.0e8, 6.0e8], [4.0e8, 4.0e8]],
                     index=plasma.ion_number_density.index,
                     columns=level_seed.columns,
                 ),
-                absolute_level_population=pd.DataFrame(
+                absolute_level_number_density=pd.DataFrame(
                     [[4.0e8, 4.0e8], [2.0e8, 2.0e8]],
                     index=plasma.level_number_density.index,
                     columns=level_seed.columns,
@@ -964,7 +964,7 @@ def test_nonthermal_level_acceptance_uses_absolute_and_relative_tolerances(
             self, *args: object, **kwargs: object
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
-            populations = solution.evaluation.absolute_level_population
+            populations = solution.evaluation.absolute_level_number_density
             populations.loc[(2, 0, 0)] = 6.0e8
             populations.loc[(2, 0, 1)] = (
                 initial_population
@@ -1044,7 +1044,7 @@ def test_nonthermal_selective_relaxation_removes_zero_target_tail(
             self, *args: object, **kwargs: object
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
-            populations = solution.evaluation.absolute_level_population
+            populations = solution.evaluation.absolute_level_number_density
             populations.loc[(2, 0, 0)] = 6.0e8
             populations.loc[(2, 0, 1)] = target_population
             return solution
@@ -1156,13 +1156,13 @@ def test_nonthermal_selective_relaxation_conserves_ion_populations(
             self, *args: object, **kwargs: object
         ) -> PlasmaEquilibriumSolution:
             solution = super().solve(*args, **kwargs)
-            solution.evaluation.ion_population.loc[(2, 0)] = (
+            solution.evaluation.ion_number_density.loc[(2, 0)] = (
                 1.0e9 - target_he_ii_density
             )
-            solution.evaluation.ion_population.loc[(2, 1)] = (
+            solution.evaluation.ion_number_density.loc[(2, 1)] = (
                 target_he_ii_density
             )
-            solution.evaluation.absolute_level_population = pd.DataFrame(
+            solution.evaluation.absolute_level_number_density = pd.DataFrame(
                 np.tile(
                     [
                         [0.25 * (1.0e9 - target_he_ii_density)],
@@ -1650,7 +1650,7 @@ def test_helium_explicit_transport_refreshes_evaluator_estimators(
         evaluator = workflow.build_helium_evaluator(
             state, FixedRateState(), (2, 0)
         )
-        rate_solver = evaluator.ion_population_solver.rate_matrix_solver.radiative_ionization_rate_solver
+        rate_solver = evaluator.ion_number_density_solver.rate_matrix_solver.radiative_ionization_rate_solver
         actual, _, _ = rate_solver.solve_coefficients(
             state.electron_temperature * u.K
         )

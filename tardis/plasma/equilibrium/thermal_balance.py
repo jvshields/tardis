@@ -87,13 +87,13 @@ class ThermalBalanceSolver:
     def solve(
         self,
         thermal_electron_distribution: ThermalElectronEnergyDistribution,
-        level_population: pd.DataFrame,
-        ion_population: pd.DataFrame,
+        level_number_density: pd.DataFrame,
+        ion_number_density: pd.DataFrame,
         collisional_ionization_rate_coefficient: pd.DataFrame,
         collisional_deexcitation_rate_coefficient: pd.DataFrame,
         collisional_excitation_rate_coefficient: pd.DataFrame,
         free_free_heating_estimator: pd.DataFrame,
-        level_population_ratio: pd.DataFrame,
+        level_number_density_ratio: pd.DataFrame,
         radiation_field: DilutePlanckianRadiationField | None = None,
         bound_free_heating_estimator: pd.DataFrame | None = None,
         stimulated_recombination_estimator: pd.DataFrame | None = None,
@@ -108,9 +108,9 @@ class ThermalBalanceSolver:
         ----------
         thermal_electron_distribution : ThermalElectronEnergyDistribution
             Electron energy, temperature, and density.
-        level_population : pd.DataFrame
+        level_number_density : pd.DataFrame
             Level number density.
-        ion_population : pd.DataFrame
+        ion_number_density : pd.DataFrame
             Ion number density.
         collisional_ionization_rate_coefficient : pd.DataFrame
             Collisional ionization rate coefficient.
@@ -120,7 +120,7 @@ class ThermalBalanceSolver:
             Collisional excitation rate coefficient.
         free_free_heating_estimator : pd.DataFrame
             Montecarlo estimator for free-free heating.
-        level_population_ratio : pd.DataFrame
+        level_number_density_ratio : pd.DataFrame
             Level population to ion population ratio. Lucy 03, equation 14.
         radiation_field : RadiationField, optional
             Radiation field for mean intensity calculation.
@@ -145,10 +145,10 @@ class ThermalBalanceSolver:
         )
 
         bound_free_heating, free_bound_cooling = self.bound_free_solver.solve(
-            level_population,
-            ion_population,
+            level_number_density,
+            ion_number_density,
             thermal_electron_distribution,
-            level_population_ratio,
+            level_number_density_ratio,
             radiation_field,
             bound_free_heating_estimator,
             stimulated_recombination_estimator,
@@ -158,16 +158,16 @@ class ThermalBalanceSolver:
         free_free_heating, free_free_cooling = self.free_free_solver.solve(
             free_free_heating_estimator,
             thermal_electron_distribution,
-            ion_population,
+            ion_number_density,
         )
 
         collisional_ionization_heating, collisional_ionization_cooling = (
             self.collisional_ionization_solver.solve(
                 electron_density,
-                ion_population,
-                level_population,
+                ion_number_density,
+                level_number_density,
                 collisional_ionization_rate_coefficient,
-                level_population_ratio,
+                level_number_density_ratio,
                 **recombination_policy,
             )
         )
@@ -177,7 +177,7 @@ class ThermalBalanceSolver:
                 electron_density,
                 collisional_deexcitation_rate_coefficient,
                 collisional_excitation_rate_coefficient,
-                level_population,
+                level_number_density,
             )
         )
 
@@ -189,7 +189,7 @@ class ThermalBalanceSolver:
         )
         if nonthermal_heating_rate_density is not None:
             total_heating += nonthermal_heating_rate_density.reindex(
-                level_population.columns
+                level_number_density.columns
             ).to_numpy(dtype=float)
         total_cooling = (
             free_bound_cooling.to_numpy()
@@ -210,7 +210,7 @@ class ThermalBalanceSolver:
                 "collisional_bound_cooling": collisional_bound_cooling.to_numpy(),
                 "nonthermal_heating": (
                     nonthermal_heating_rate_density.reindex(
-                        level_population.columns
+                        level_number_density.columns
                     ).to_numpy(dtype=float)
                     if nonthermal_heating_rate_density is not None
                     else 0.0
@@ -218,7 +218,7 @@ class ThermalBalanceSolver:
                 "total_heating": total_heating,
                 "total_cooling": total_cooling,
             },
-            index=level_population.columns,
+            index=level_number_density.columns,
         )
 
         total_heating_rate = total_heating - total_cooling
@@ -227,8 +227,10 @@ class ThermalBalanceSolver:
         ) / total_cooling
 
         return (
-            pd.Series(total_heating_rate, index=level_population.columns),
-            pd.Series(fractional_heating_rate, index=level_population.columns),
+            pd.Series(total_heating_rate, index=level_number_density.columns),
+            pd.Series(
+                fractional_heating_rate, index=level_number_density.columns
+            ),
         )
 
 
@@ -536,7 +538,7 @@ class ElectronThermalBalanceSolver:
         return self.evaluator.evaluate(
             electron_density,
             electron_temperature,
-            seed_evaluation.normalized_population,
+            seed_evaluation.fractional_number_density,
         )
 
     @staticmethod
@@ -562,9 +564,9 @@ class ElectronThermalBalanceSolver:
         """
         failures = []
         population_fields = {
-            "normalized_population": evaluation.normalized_population,
-            "absolute_level_population": evaluation.absolute_level_population,
-            "ion_population": evaluation.ion_population,
+            "fractional_number_density": evaluation.fractional_number_density,
+            "absolute_level_number_density": evaluation.absolute_level_number_density,
+            "ion_number_density": evaluation.ion_number_density,
             "electron_density": evaluation.charge_solved_electron_density,
         }
         for field_name, population in population_fields.items():
@@ -577,9 +579,9 @@ class ElectronThermalBalanceSolver:
             if (population_values < 0.0).any():
                 failures.append(f"{field_name} is negative")
 
-        normalized_totals = evaluation.normalized_population.sum(axis=0)
+        normalized_totals = evaluation.fractional_number_density.sum(axis=0)
         if not np.allclose(normalized_totals, 1.0, rtol=1e-12, atol=0.0):
-            failures.append("normalized_population does not sum to one")
+            failures.append("fractional_number_density does not sum to one")
 
         for field_name, state in {
             "tau_sobolev": evaluation.tau_sobolev,

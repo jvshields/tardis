@@ -15,10 +15,10 @@ from tardis.io.atom_data import AtomData
 from tardis.plasma.electron_energy_distribution import (
     ThermalElectronEnergyDistribution,
 )
-from tardis.plasma.equilibrium.ion_populations import (
+from tardis.plasma.equilibrium.ion_number_densities import (
     CHARGE_TOLERANCE,
-    FixedElectronDensityIonPopulationSolver,
-    IonPopulationSolver,
+    FixedElectronDensityIonNumberDensitySolver,
+    IonNumberDensitySolver,
 )
 from tardis.plasma.equilibrium.rate_matrix import AnalyticIonRateMatrix
 from tardis.plasma.equilibrium.rates import (
@@ -26,7 +26,7 @@ from tardis.plasma.equilibrium.rates import (
     CollisionalIonizationRateSolver,
 )
 from tardis.plasma.equilibrium.rates.util import (
-    reindex_ion_population_to_level_population,
+    reindex_ion_number_density_to_level_number_density,
 )
 from tardis.plasma.exceptions import PlasmaIonizationError
 from tardis.plasma.radiation_field import (
@@ -35,7 +35,7 @@ from tardis.plasma.radiation_field import (
 
 
 @pytest.fixture
-def hydrogen_population_inputs() -> dict:
+def hydrogen_number_density_inputs() -> dict:
     """Return small Hydrogen inputs for ion-population solver tests."""
     radiation_field = DilutePlanckianRadiationField(
         np.ones(20) * 10000 * u.K, dilution_factor=np.ones(20) * 0.5
@@ -43,7 +43,7 @@ def hydrogen_population_inputs() -> dict:
     thermal_electron_energy_distribution = ThermalElectronEnergyDistribution(
         0, np.ones(20) * 10000 * u.K, np.ones(20) * 2e9 * u.cm**-3
     )
-    lte_level_population = pd.DataFrame(
+    lte_level_number_density = pd.DataFrame(
         data=np.vstack(
             [np.ones(20) * 1e5, np.ones(20) * 1e-1, np.ones(20) * 1e10]
         ),
@@ -52,7 +52,7 @@ def hydrogen_population_inputs() -> dict:
             names=["atomic_number", "ion_number", "level_number"],
         ),
     )
-    lte_ion_population = pd.DataFrame(
+    lte_ion_number_density = pd.DataFrame(
         data=np.vstack([np.ones(20) * 1e5, np.ones(20) * 1e10]),
         index=pd.MultiIndex.from_tuples(
             [(1, 0), (1, 1)],
@@ -72,23 +72,25 @@ def hydrogen_population_inputs() -> dict:
         data=np.vstack([np.ones(20) * 1e5]),
         index=pd.Index([1], name="atomic_number"),
     )
-    level_to_continuum_saha_factor = lte_level_population / (
-        reindex_ion_population_to_level_population(
-            lte_ion_population, lte_level_population
+    level_to_continuum_saha_factor = lte_level_number_density / (
+        reindex_ion_number_density_to_level_number_density(
+            lte_ion_number_density, lte_level_number_density
         ).to_numpy()
         * thermal_electron_energy_distribution.number_density.value
     )
     return {
         "radiation_field": radiation_field,
         "thermal_electron_energy_distribution": thermal_electron_energy_distribution,
-        "lte_level_population": lte_level_population,
-        "estimated_level_population": lte_level_population.copy() * 1.4,
-        "lte_ion_population": lte_ion_population,
-        "estimated_ion_population": lte_ion_population.copy() * 1.1,
+        "lte_level_number_density": lte_level_number_density,
+        "estimated_level_number_density": lte_level_number_density.copy() * 1.4,
+        "lte_ion_number_density": lte_ion_number_density,
+        "estimated_ion_number_density": lte_ion_number_density.copy() * 1.1,
         "partition_function": pd.DataFrame(
             1.0,
-            index=lte_level_population.index.droplevel("level_number").unique(),
-            columns=lte_ion_population.columns,
+            index=lte_level_number_density.index.droplevel(
+                "level_number"
+            ).unique(),
+            columns=lte_ion_number_density.columns,
         ),
         "boltzmann_factor": boltzmann_factor,
         "level_to_continuum_saha_factor": level_to_continuum_saha_factor,
@@ -96,16 +98,16 @@ def hydrogen_population_inputs() -> dict:
     }
 
 
-def solve_population(
+def solve_number_density(
     rate_matrix_solver: AnalyticIonRateMatrix,
     inputs: dict,
     charge_conservation: bool,
 ) -> tuple[pd.DataFrame, pd.Series, object]:
     """Solve ion populations and return the solver for matrix inspection."""
-    ion_population_solver = (
-        IonPopulationSolver(rate_matrix_solver)
+    ion_number_density_solver = (
+        IonNumberDensitySolver(rate_matrix_solver)
         if charge_conservation
-        else FixedElectronDensityIonPopulationSolver(rate_matrix_solver)
+        else FixedElectronDensityIonNumberDensitySolver(rate_matrix_solver)
     )
     solve_kwargs = (
         {
@@ -116,28 +118,28 @@ def solve_population(
         if charge_conservation
         else {}
     )
-    ion_population, electron_density = ion_population_solver.solve(
+    ion_number_density, electron_density = ion_number_density_solver.solve(
         inputs["radiation_field"],
         inputs["thermal_electron_energy_distribution"],
         inputs["elemental_number_density"],
-        inputs["lte_level_population"],
-        inputs["estimated_level_population"],
-        inputs["lte_ion_population"],
-        inputs["estimated_ion_population"],
+        inputs["lte_level_number_density"],
+        inputs["estimated_level_number_density"],
+        inputs["lte_ion_number_density"],
+        inputs["estimated_ion_number_density"],
         inputs["partition_function"],
         inputs["boltzmann_factor"],
         **solve_kwargs,
     )
-    return ion_population, electron_density, ion_population_solver
+    return ion_number_density, electron_density, ion_number_density_solver
 
 
 def assert_charge_conservation(
-    ion_population: pd.DataFrame, electron_density: pd.Series
+    ion_number_density: pd.DataFrame, electron_density: pd.Series
 ) -> None:
     """Assert that ion charges reconstruct the electron density."""
     electron_density_from_ions = (
-        ion_population
-        * ion_population.index.get_level_values("ion_number").to_numpy()[
+        ion_number_density
+        * ion_number_density.index.get_level_values("ion_number").to_numpy()[
             :, None
         ]
     ).sum()
@@ -149,14 +151,14 @@ def assert_charge_conservation(
 
 
 def assert_hydrogen_matrix_balance(
-    ion_population_solver: object,
-    ion_population: pd.DataFrame,
+    ion_number_density_solver: object,
+    ion_number_density: pd.DataFrame,
     elemental_number_density: pd.DataFrame,
 ) -> None:
     """Assert final Hydrogen matrices satisfy the normalized balance system."""
-    for shell in ion_population.columns:
-        matrix = ion_population_solver.rates_matrices.loc[1, shell]
-        population = ion_population[shell].to_numpy()
+    for shell in ion_number_density.columns:
+        matrix = ion_number_density_solver.rates_matrices.loc[1, shell]
+        population = ion_number_density[shell].to_numpy()
         balance = np.array([0.0, elemental_number_density.loc[1, shell]])
         npt.assert_allclose(
             matrix @ population, balance, rtol=1e-12, atol=1e-12
@@ -167,56 +169,69 @@ def assert_hydrogen_matrix_balance(
 def test_solve(
     rate_matrix_solver: AnalyticIonRateMatrix,
     regression_data: RegressionData,
-    hydrogen_population_inputs: dict,
+    hydrogen_number_density_inputs: dict,
 ) -> None:
-    actual_ion_population, actual_electron_density, ion_population_solver = (
-        solve_population(
-            rate_matrix_solver,
-            hydrogen_population_inputs,
-            charge_conservation=False,
-        )
+    (
+        actual_ion_number_density,
+        actual_electron_density,
+        ion_number_density_solver,
+    ) = solve_number_density(
+        rate_matrix_solver,
+        hydrogen_number_density_inputs,
+        charge_conservation=False,
     )
 
-    expected_ion_population = regression_data.sync_dataframe(
-        actual_ion_population, key="ion_population"
+    expected_ion_number_density = regression_data.sync_dataframe(
+        actual_ion_number_density, key="ion_number_density"
     )
     expected_electron_density = regression_data.sync_dataframe(
         actual_electron_density, key="electron_density"
     )
 
     pdt.assert_frame_equal(
-        actual_ion_population, expected_ion_population, atol=0, rtol=1e-15
+        actual_ion_number_density,
+        expected_ion_number_density,
+        atol=0,
+        rtol=1e-15,
     )
     pdt.assert_series_equal(
         actual_electron_density, expected_electron_density, atol=0, rtol=1e-15
     )
-    assert np.all(actual_ion_population.to_numpy() >= 0.0)
+    assert np.all(actual_ion_number_density.to_numpy() >= 0.0)
     npt.assert_allclose(
-        actual_ion_population.groupby(level="atomic_number").sum().to_numpy(),
-        hydrogen_population_inputs["elemental_number_density"].to_numpy(),
+        actual_ion_number_density.groupby(level="atomic_number")
+        .sum()
+        .to_numpy(),
+        hydrogen_number_density_inputs["elemental_number_density"].to_numpy(),
         rtol=1e-12,
     )
-    assert_charge_conservation(actual_ion_population, actual_electron_density)
+    assert_charge_conservation(
+        actual_ion_number_density, actual_electron_density
+    )
     assert_hydrogen_matrix_balance(
-        ion_population_solver,
-        actual_ion_population,
-        hydrogen_population_inputs["elemental_number_density"],
+        ion_number_density_solver,
+        actual_ion_number_density,
+        hydrogen_number_density_inputs["elemental_number_density"],
     )
 
 
 def test_charge_conserving_hydrogen_matches_analytic_root(
     rate_matrix_solver: AnalyticIonRateMatrix,
-    hydrogen_population_inputs: dict,
+    hydrogen_number_density_inputs: dict,
 ) -> None:
-    ion_population, electron_density, ion_population_solver = solve_population(
-        rate_matrix_solver, hydrogen_population_inputs, charge_conservation=True
+    ion_number_density, electron_density, ion_number_density_solver = (
+        solve_number_density(
+            rate_matrix_solver,
+            hydrogen_number_density_inputs,
+            charge_conservation=True,
+        )
     )
 
-    for shell in ion_population.columns:
-        matrix = ion_population_solver.rates_matrices.loc[1, shell]
+    for shell in ion_number_density.columns:
+        matrix = ion_number_density_solver.rates_matrices.loc[1, shell]
         ionization_rate = -matrix[0, 0]
         recombination_rate = matrix[0, 1]
-        hydrogen_density = hydrogen_population_inputs[
+        hydrogen_density = hydrogen_number_density_inputs[
             "elemental_number_density"
         ].loc[1, shell]
         expected_electron_density = (
@@ -231,7 +246,7 @@ def test_charge_conserving_hydrogen_matches_analytic_root(
             atol=0.0,
         )
         npt.assert_allclose(
-            ion_population.loc[(1, 1), shell],
+            ion_number_density.loc[(1, 1), shell],
             electron_density.loc[shell],
             rtol=1e-12,
             atol=0.0,
@@ -240,10 +255,10 @@ def test_charge_conserving_hydrogen_matches_analytic_root(
 
 def test_charge_conserving_hydrogen_is_seed_independent_from_near_neutral_density(
     rate_matrix_solver: AnalyticIonRateMatrix,
-    hydrogen_population_inputs: dict,
+    hydrogen_number_density_inputs: dict,
 ) -> None:
-    low_seed_inputs = hydrogen_population_inputs.copy()
-    high_seed_inputs = hydrogen_population_inputs.copy()
+    low_seed_inputs = hydrogen_number_density_inputs.copy()
+    high_seed_inputs = hydrogen_number_density_inputs.copy()
     low_seed_inputs["thermal_electron_energy_distribution"] = (
         ThermalElectronEnergyDistribution(
             0, np.ones(20) * 10000 * u.K, np.ones(20) * 1.0e-5 * u.cm**-3
@@ -255,10 +270,10 @@ def test_charge_conserving_hydrogen_is_seed_independent_from_near_neutral_densit
         )
     )
 
-    low_seed_ions, low_seed_electrons, _ = solve_population(
+    low_seed_ions, low_seed_electrons, _ = solve_number_density(
         rate_matrix_solver, low_seed_inputs, charge_conservation=True
     )
-    high_seed_ions, high_seed_electrons, _ = solve_population(
+    high_seed_ions, high_seed_electrons, _ = solve_number_density(
         rate_matrix_solver, high_seed_inputs, charge_conservation=True
     )
 
@@ -297,10 +312,10 @@ def test_ion_solver_reports_convergence_blocker(
     ion_index = pd.MultiIndex.from_tuples(
         [(1, 0), (1, 1)], names=["atomic_number", "ion_number"]
     )
-    rate_matrix_solver = SimpleNamespace(ion_population_index=ion_index)
+    rate_matrix_solver = SimpleNamespace(ion_number_density_index=ion_index)
     if prepared_rate_matrix:
         rate_matrix_solver.prepare = Mock()
-    solver = IonPopulationSolver(rate_matrix_solver, max_solver_iterations=1)
+    solver = IonNumberDensitySolver(rate_matrix_solver, max_solver_iterations=1)
     solver._charge_root_diagnostics = {}
     local_matrix = np.array([[-1.0, 1.0], [1.0, 1.0]])
     full_matrix = np.array([[-1.0, 1.5], [1.0, 1.0]])
@@ -331,7 +346,7 @@ def test_ion_solver_reports_convergence_blocker(
         return solution_population, np.array([0.0, -0.1])
 
     solver.solve_charge_balance = Mock(side_effect=solve_charge_balance)
-    estimated_ion_population = pd.DataFrame(
+    estimated_ion_number_density = pd.DataFrame(
         solution_population,
         index=ion_index,
         columns=shell_columns,
@@ -345,7 +360,7 @@ def test_ion_solver_reports_convergence_blocker(
         ),
     )
     caplog.set_level(
-        "DEBUG", logger="tardis.plasma.equilibrium.ion_populations"
+        "DEBUG", logger="tardis.plasma.equilibrium.ion_number_densities"
     )
 
     with pytest.raises(
@@ -367,7 +382,7 @@ def test_ion_solver_reports_convergence_blocker(
             empty_frame,
             empty_level_frame,
             empty_frame,
-            estimated_ion_population,
+            estimated_ion_number_density,
             empty_frame,
             empty_frame,
             empty_frame,
@@ -450,8 +465,8 @@ def test_shell_charge_records_terminal_root_diagnostic(
     ion_index = pd.MultiIndex.from_tuples(
         [(1, 0), (1, 1)], names=["atomic_number", "ion_number"]
     )
-    solver = IonPopulationSolver(
-        SimpleNamespace(ion_population_index=ion_index)
+    solver = IonNumberDensitySolver(
+        SimpleNamespace(ion_number_density_index=ion_index)
     )
     maximum_electron_density = 40.0
 
@@ -486,7 +501,7 @@ def test_shell_charge_records_terminal_root_diagnostic(
 
     solver.solve_charge_balance = Mock(side_effect=solve_charge_balance)
     monkeypatch.setattr(
-        "tardis.plasma.equilibrium.ion_populations.brentq", solve_root
+        "tardis.plasma.equilibrium.ion_number_densities.brentq", solve_root
     )
     empty_frame = pd.DataFrame(columns=shell_columns)
     elemental_number_density = pd.DataFrame(
@@ -548,7 +563,7 @@ def test_singular_rate_matrix_reports_element_shell_and_density() -> None:
     assert np.linalg.matrix_rank(disconnected_matrix) == 1
     rate_matrix_solver = Mock()
     rate_matrix_solver.prepared_matrix_coefficients = None
-    rate_matrix_solver.ion_population_index = pd.MultiIndex.from_tuples(
+    rate_matrix_solver.ion_number_density_index = pd.MultiIndex.from_tuples(
         [(1, 0), (1, 1)], names=["atomic_number", "ion_number"]
     )
     rate_matrix_solver.solve.return_value = pd.DataFrame(
@@ -556,7 +571,7 @@ def test_singular_rate_matrix_reports_element_shell_and_density() -> None:
         index=pd.Index([1], name="atomic_number"),
         columns=shells,
     )
-    solver = IonPopulationSolver(rate_matrix_solver)
+    solver = IonNumberDensitySolver(rate_matrix_solver)
     electron_distribution = ThermalElectronEnergyDistribution(
         0.0 * u.erg,
         np.array([5000.0, 6000.0]) * u.K,
@@ -576,7 +591,7 @@ def test_singular_rate_matrix_reports_element_shell_and_density() -> None:
             r"electron_density=3\.000e\+07 cm\^-3, rank=1/2"
         ),
     ):
-        solver.solve_element_populations_at_electron_density(
+        solver.solve_element_number_densities_at_electron_density(
             np.array([2.0e7, 3.0e7]),
             None,
             electron_distribution,
@@ -617,7 +632,7 @@ def test_zero_density_element_skips_singular_shell_matrix() -> None:
     connected_matrix = np.array([[-1.0, 1.0], [1.0, 1.0]])
     rate_matrix_solver = Mock()
     rate_matrix_solver.prepared_matrix_coefficients = None
-    rate_matrix_solver.ion_population_index = pd.MultiIndex.from_tuples(
+    rate_matrix_solver.ion_number_density_index = pd.MultiIndex.from_tuples(
         [(1, 0), (1, 1)], names=["atomic_number", "ion_number"]
     )
     rate_matrix_solver.solve.return_value = pd.DataFrame(
@@ -625,7 +640,7 @@ def test_zero_density_element_skips_singular_shell_matrix() -> None:
         index=pd.Index([1], name="atomic_number"),
         columns=shells,
     )
-    solver = IonPopulationSolver(rate_matrix_solver)
+    solver = IonNumberDensitySolver(rate_matrix_solver)
     electron_distribution = ThermalElectronEnergyDistribution(
         0.0 * u.erg,
         np.array([5000.0, 6000.0]) * u.K,
@@ -638,22 +653,24 @@ def test_zero_density_element_skips_singular_shell_matrix() -> None:
         columns=shells,
     )
 
-    ion_population = solver.solve_element_populations_at_electron_density(
-        np.array([1.0e-10, 3.0e7]),
-        None,
-        electron_distribution,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        elemental_number_density,
+    ion_number_density = (
+        solver.solve_element_number_densities_at_electron_density(
+            np.array([1.0e-10, 3.0e7]),
+            None,
+            electron_distribution,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            elemental_number_density,
+        )
     )
 
     npt.assert_array_equal(
-        ion_population,
+        ion_number_density,
         np.array([[0.0, 4.0e7], [0.0, 4.0e7]]),
     )
 
@@ -680,7 +697,7 @@ def test_missing_element_skips_singular_ion_matrix() -> None:
     disconnected_matrix = np.array([[0.0, 0.0], [1.0, 1.0]])
     rate_matrix_solver = Mock()
     rate_matrix_solver.prepared_matrix_coefficients = None
-    rate_matrix_solver.ion_population_index = pd.MultiIndex.from_tuples(
+    rate_matrix_solver.ion_number_density_index = pd.MultiIndex.from_tuples(
         [(1, 0), (1, 1)], names=["atomic_number", "ion_number"]
     )
     rate_matrix_solver.solve.return_value = pd.DataFrame(
@@ -688,7 +705,7 @@ def test_missing_element_skips_singular_ion_matrix() -> None:
         index=pd.Index([1], name="atomic_number"),
         columns=shells,
     )
-    solver = IonPopulationSolver(rate_matrix_solver)
+    solver = IonNumberDensitySolver(rate_matrix_solver)
     electron_distribution = ThermalElectronEnergyDistribution(
         0.0 * u.erg,
         np.array([6000.0]) * u.K,
@@ -701,21 +718,23 @@ def test_missing_element_skips_singular_ion_matrix() -> None:
         columns=shells,
     )
 
-    ion_population = solver.solve_element_populations_at_electron_density(
-        np.array([2.353e-6]),
-        None,
-        electron_distribution,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        helium_number_density,
+    ion_number_density = (
+        solver.solve_element_number_densities_at_electron_density(
+            np.array([2.353e-6]),
+            None,
+            electron_distribution,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            helium_number_density,
+        )
     )
 
-    npt.assert_array_equal(ion_population, np.zeros((2, 1)))
+    npt.assert_array_equal(ion_number_density, np.zeros((2, 1)))
 
 
 def test_singular_populated_element_freezes_estimated_ion_fractions(
@@ -746,20 +765,20 @@ def test_singular_populated_element_freezes_estimated_ion_fractions(
     )
     rate_matrix_solver = Mock()
     rate_matrix_solver.prepared_matrix_coefficients = None
-    rate_matrix_solver.ion_population_index = ion_index
+    rate_matrix_solver.ion_number_density_index = ion_index
     rate_matrix_solver.solve.return_value = pd.DataFrame(
         [[disconnected_matrix]],
         index=pd.Index([1], name="atomic_number"),
         columns=shells,
     )
-    solver = IonPopulationSolver(rate_matrix_solver)
+    solver = IonNumberDensitySolver(rate_matrix_solver)
     electron_distribution = ThermalElectronEnergyDistribution(
         0.0 * u.erg,
         np.array([6000.0]) * u.K,
         np.array([3.0e7]) / u.cm**3,
     )
     empty_frame = pd.DataFrame(columns=shells)
-    estimated_ion_population = pd.DataFrame(
+    estimated_ion_number_density = pd.DataFrame(
         [[6.0e7], [2.0e7]], index=ion_index, columns=shells
     )
     elemental_number_density = pd.DataFrame(
@@ -768,21 +787,23 @@ def test_singular_populated_element_freezes_estimated_ion_fractions(
         columns=shells,
     )
 
-    ion_population = solver.solve_element_populations_at_electron_density(
-        np.array([3.0e7]),
-        None,
-        electron_distribution,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        estimated_ion_population,
-        empty_frame,
-        empty_frame,
-        empty_frame,
-        elemental_number_density,
+    ion_number_density = (
+        solver.solve_element_number_densities_at_electron_density(
+            np.array([3.0e7]),
+            None,
+            electron_distribution,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            estimated_ion_number_density,
+            empty_frame,
+            empty_frame,
+            empty_frame,
+            elemental_number_density,
+        )
     )
 
-    npt.assert_array_equal(ion_population[:, 0], np.array([6.0e7, 2.0e7]))
+    npt.assert_array_equal(ion_number_density[:, 0], np.array([6.0e7, 2.0e7]))
     assert (
         "Freezing ion populations for atomic number 1, shell disconnected"
         in (caplog.text)
@@ -822,13 +843,13 @@ def test_negligible_singular_element_without_seed_is_skipped(
     )
     rate_matrix_solver = Mock()
     rate_matrix_solver.prepared_matrix_coefficients = None
-    rate_matrix_solver.ion_population_index = ion_index
+    rate_matrix_solver.ion_number_density_index = ion_index
     rate_matrix_solver.solve.return_value = pd.DataFrame(
         [[disconnected_matrix]],
         index=pd.Index([atomic_number], name="atomic_number"),
         columns=shells,
     )
-    solver = IonPopulationSolver(rate_matrix_solver)
+    solver = IonNumberDensitySolver(rate_matrix_solver)
     electron_distribution = ThermalElectronEnergyDistribution(
         0.0 * u.erg,
         np.array([7937.46]) * u.K,
@@ -847,7 +868,7 @@ def test_negligible_singular_element_without_seed_is_skipped(
         columns=shells,
     )
 
-    ion_population, charge_residual = solver.solve_charge_balance(
+    ion_number_density, charge_residual = solver.solve_charge_balance(
         np.array([1.510e-9]),
         None,
         electron_distribution,
@@ -862,7 +883,9 @@ def test_negligible_singular_element_without_seed_is_skipped(
         maximum_electron_density,
     )
 
-    npt.assert_array_equal(ion_population, np.zeros((number_of_ion_stages, 1)))
+    npt.assert_array_equal(
+        ion_number_density, np.zeros((number_of_ion_stages, 1))
+    )
     npt.assert_allclose(
         charge_residual, -np.array([1.510e-9]) / maximum_electron_density
     )
@@ -872,7 +895,7 @@ def test_negligible_singular_element_without_seed_is_skipped(
 
 
 @pytest.fixture
-def h_non_h_population_inputs(
+def h_non_h_number_density_inputs(
     tardis_regression_path: Path,
 ) -> dict:
     """Return H plus one non-H element for real ionization solver tests."""
@@ -887,12 +910,12 @@ def h_non_h_population_inputs(
         [(1, 0, 0), (2, 0, 0), (2, 1, 0)]
     ].sort_values(["atomic_number", "ion_number", "level_number", "nu"])
     level_index = photoionization_cross_sections.index.unique()
-    lte_level_population = pd.DataFrame(
+    lte_level_number_density = pd.DataFrame(
         np.ones((len(level_index), len(columns))) * 1.0e5,
         index=level_index,
         columns=columns,
     )
-    lte_ion_population = pd.DataFrame(
+    lte_ion_number_density = pd.DataFrame(
         np.ones((3, len(columns))) * 1.0e5,
         index=pd.MultiIndex.from_tuples(
             [(1, 1), (2, 1), (2, 2)],
@@ -910,9 +933,9 @@ def h_non_h_population_inputs(
         np.ones(len(columns)) * 10000 * u.K,
         np.array([1.0e4, 2.0e4]) * u.cm**-3,
     )
-    level_to_continuum_saha_factor = lte_level_population / (
-        reindex_ion_population_to_level_population(
-            lte_ion_population, lte_level_population
+    level_to_continuum_saha_factor = lte_level_number_density / (
+        reindex_ion_number_density_to_level_number_density(
+            lte_ion_number_density, lte_level_number_density
         ).to_numpy()
         * thermal_electron_energy_distribution.number_density.value
     )
@@ -922,17 +945,17 @@ def h_non_h_population_inputs(
             dilution_factor=np.ones(len(columns)) * 0.5,
         ),
         "thermal_electron_energy_distribution": thermal_electron_energy_distribution,
-        "lte_level_population": lte_level_population,
-        "estimated_level_population": lte_level_population.copy(),
-        "lte_ion_population": lte_ion_population,
-        "estimated_ion_population": lte_ion_population.copy(),
+        "lte_level_number_density": lte_level_number_density,
+        "estimated_level_number_density": lte_level_number_density.copy(),
+        "lte_ion_number_density": lte_ion_number_density,
+        "estimated_ion_number_density": lte_ion_number_density.copy(),
         "partition_function": pd.DataFrame(
             1.0,
             index=level_index.droplevel("level_number").unique(),
-            columns=lte_ion_population.columns,
+            columns=lte_ion_number_density.columns,
         ),
         "boltzmann_factor": pd.DataFrame(
-            np.ones_like(lte_level_population),
+            np.ones_like(lte_level_number_density),
             index=level_index,
             columns=columns,
         ),
@@ -946,17 +969,19 @@ def h_non_h_population_inputs(
 
 
 def test_charge_conserving_multi_element_solution_uses_real_atomic_data(
-    h_non_h_population_inputs: dict,
+    h_non_h_number_density_inputs: dict,
     regression_data: RegressionData,
 ) -> None:
-    inputs = h_non_h_population_inputs
-    ion_population, electron_density, _ = solve_population(
+    inputs = h_non_h_number_density_inputs
+    ion_number_density, electron_density, _ = solve_number_density(
         inputs["rate_matrix_solver"], inputs, charge_conservation=True
     )
 
-    columns = pd.RangeIndex(len(ion_population.columns))
-    actual_ion_population = ion_population.set_axis(columns, axis="columns")
-    actual_ion_fraction = actual_ion_population.groupby(
+    columns = pd.RangeIndex(len(ion_number_density.columns))
+    actual_ion_number_density = ion_number_density.set_axis(
+        columns, axis="columns"
+    )
+    actual_ion_fraction = actual_ion_number_density.groupby(
         level="atomic_number"
     ).transform(lambda population: population / population.sum())
     expected_ion_fraction = regression_data.sync_dataframe(
@@ -985,18 +1010,22 @@ def test_charge_conserving_multi_element_solution_uses_real_atomic_data(
 
 def test_charge_conserving_hydrogen_matches_iip_nlte_solver(
     rate_matrix_solver: AnalyticIonRateMatrix,
-    hydrogen_population_inputs: dict,
+    hydrogen_number_density_inputs: dict,
     regression_data: RegressionData,
 ) -> None:
-    ion_population, electron_density, _ = solve_population(
-        rate_matrix_solver, hydrogen_population_inputs, charge_conservation=True
+    ion_number_density, electron_density, _ = solve_number_density(
+        rate_matrix_solver,
+        hydrogen_number_density_inputs,
+        charge_conservation=True,
     )
-    shell = ion_population.columns[0]
+    shell = ion_number_density.columns[0]
     columns = pd.Index([0])
-    actual_ion_population = ion_population[[shell]].set_axis(
+    actual_ion_number_density = ion_number_density[[shell]].set_axis(
         columns, axis="columns"
     )
-    actual_ion_fraction = actual_ion_population / actual_ion_population.sum()
+    actual_ion_fraction = (
+        actual_ion_number_density / actual_ion_number_density.sum()
+    )
     expected_ion_fraction = regression_data.sync_dataframe(
         actual_ion_fraction, key="frame_0"
     )

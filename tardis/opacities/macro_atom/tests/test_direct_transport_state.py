@@ -1,4 +1,4 @@
-"""Verify direct continuum traversal across the split opacity interface."""
+"""Verify direct continuum traversal with nested continuum opacity."""
 
 from types import SimpleNamespace
 
@@ -37,7 +37,7 @@ def test_direct_continuum_event_follows_internal_transition() -> None:
     explicit traversal. Verification uses unit branch probabilities
     and the prescribed emitted frequency 2e14 Hz, not a saved implementation
     output. Relative tolerance 1e-14 allows floating-point frame transforms.
-    This also compiles the actual IIP event handler with split Numba states.
+    This also compiles the actual IIP event handler with nested continuum opacity.
     """
     metadata = pd.DataFrame(
         {
@@ -84,9 +84,9 @@ def test_direct_continuum_event_follows_internal_transition() -> None:
         pd.DataFrame({"destination_level_idx": [0]}, index=level_index),
     )
     lines_numba = line_opacity.to_numba(
-        macro_state, "macroatom", continuum_processes_enabled=True
+        macro_state, "macroatom", continuum_state=continuum
     )
-    continuum_numba = continuum.to_numba(np.array([8000.0]), macro_state)
+    continuum_numba = lines_numba.continuum
     assert continuum_numba.absorbing_markov_probabilities.shape == (1, 0, 0)
     packet = RPacket(0.0, 0.0, 1e14, 1.0, 123)
     macro_atom_event(0, packet, 1e6, lines_numba, False, continuum_numba)

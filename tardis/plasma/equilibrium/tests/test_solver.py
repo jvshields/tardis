@@ -23,7 +23,7 @@ class AnalyticEvaluator:
     ) -> SimpleNamespace:
         self.calls += 1
         columns = level_seed.columns
-        normalized_population = level_seed / level_seed.sum(axis=0)
+        fractional_number_density = level_seed / level_seed.sum(axis=0)
         return SimpleNamespace(
             electron_residual=pd.Series(
                 electron_density / 2.0e9 - 1.0, index=columns
@@ -31,7 +31,7 @@ class AnalyticEvaluator:
             fractional_heating=pd.Series(
                 electron_temperature / 8000.0 - 1.0, index=columns
             ),
-            normalized_population=normalized_population,
+            fractional_number_density=fractional_number_density,
         )
 
 
@@ -204,7 +204,7 @@ def test_terminal_refinement_reoptimizes_changed_outer_root(
                 fractional_heating=pd.Series(
                     electron_temperature / temperature_root - 1
                 ),
-                normalized_population=level_seed,
+                fractional_number_density=level_seed,
                 relative_level_residual=pd.DataFrame(
                     [[0.0 if self.refined else 0.1]]
                 ),
@@ -223,7 +223,7 @@ def test_terminal_refinement_reoptimizes_changed_outer_root(
             return self.evaluate(
                 electron_density,
                 electron_temperature,
-                previous.normalized_population,
+                previous.fractional_number_density,
             )
 
     evaluator = RefiningEvaluator()
@@ -272,7 +272,7 @@ def test_terminal_refinement_rejects_unrepairable_levels_after_finite_passes() -
             del electron_temperature
             return SimpleNamespace(
                 electron_residual=pd.Series(np.zeros_like(electron_density)),
-                normalized_population=level_seed,
+                fractional_number_density=level_seed,
                 relative_level_residual=pd.DataFrame([[0.2]]),
             )
 
@@ -286,7 +286,7 @@ def test_terminal_refinement_rejects_unrepairable_levels_after_finite_passes() -
             return self.evaluate(
                 electron_density,
                 electron_temperature,
-                previous.normalized_population,
+                previous.fractional_number_density,
             )
 
     evaluator = UnrepairableEvaluator()

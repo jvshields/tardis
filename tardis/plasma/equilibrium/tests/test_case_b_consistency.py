@@ -17,7 +17,9 @@ from tardis.plasma.equilibrium.inputs import (
     ShellNumberDensity,
     SobolevInputs,
 )
-from tardis.plasma.equilibrium.ion_populations import IonPopulationSolver
+from tardis.plasma.equilibrium.ion_number_densities import (
+    IonNumberDensitySolver,
+)
 from tardis.plasma.equilibrium.rate_matrix import (
     AnalyticIonRateMatrix,
     EstimatedIonRateMatrix,
@@ -431,13 +433,13 @@ def test_evaluator_case_b_terminal_charge_and_level_closure(
         (2, 0),
         pd.DataFrame([7.0], index=[2], columns=[18]),
         np.array([14.0]),
-        ion_population_solver=IonPopulationSolver(owner),
-        ion_population_arguments={
+        ion_number_density_solver=IonNumberDensitySolver(owner),
+        ion_number_density_arguments={
             "radiation_field": None,
             "elemental_number_density": pd.DataFrame(
                 [7.0], index=[2], columns=[18]
             ),
-            "estimated_ion_population": ions,
+            "estimated_ion_number_density": ions,
         },
         fixed_rates=owner.fixed_rates,
         case_b_species=policy,
@@ -470,20 +472,22 @@ def test_evaluator_case_b_terminal_charge_and_level_closure(
     )
     result = solution.evaluation
     assert owner.case_b_species == frozenset(policy)
-    np.testing.assert_allclose(result.ion_population.sum(), [7.0], rtol=1.0e-12)
-    charge = result.ion_population.multiply(
-        result.ion_population.index.get_level_values("ion_number"), axis=0
+    np.testing.assert_allclose(
+        result.ion_number_density.sum(), [7.0], rtol=1.0e-12
+    )
+    charge = result.ion_number_density.multiply(
+        result.ion_number_density.index.get_level_values("ion_number"), axis=0
     ).sum()
     np.testing.assert_allclose(charge, solution.electron_density, rtol=1.0e-9)
-    totals = result.absolute_level_population.groupby(
+    totals = result.absolute_level_number_density.groupby(
         level=["atomic_number", "ion_number"]
     ).sum()
     pd.testing.assert_frame_equal(
-        totals, result.ion_population.loc[totals.index], rtol=1.0e-12
+        totals, result.ion_number_density.loc[totals.index], rtol=1.0e-12
     )
     assert np.max(np.abs(result.relative_level_residual.to_numpy())) < 1.0e-8
-    neutral = result.absolute_level_population.loc[(2, 0), 18].to_numpy()
-    ionized = result.ion_population.loc[(2, 1), 18]
+    neutral = result.absolute_level_number_density.loc[(2, 0), 18].to_numpy()
+    ionized = result.ion_number_density.loc[(2, 1), 18]
     density = solution.electron_density[0]
     recombination = density * np.array([0.0 if policy else 3.0, 5.0])
     bound_flows = np.array(
@@ -499,7 +503,7 @@ def test_evaluator_case_b_terminal_charge_and_level_closure(
         rtol=0.0,
     )
     np.testing.assert_allclose(
-        result.ion_population.loc[(2, 2), 18] / ionized,
+        result.ion_number_density.loc[(2, 2), 18] / ionized,
         5.0 / (7.0 * density),
         rtol=1.0e-8,
     )

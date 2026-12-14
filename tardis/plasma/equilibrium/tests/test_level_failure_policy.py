@@ -61,11 +61,13 @@ def terminal_policy_evaluator() -> object:
                     index=[17],
                 ),
                 charge_residual=pd.Series([self.charge_offset], index=[17]),
-                normalized_population=level_seed.copy().set_axis(level_index),
-                ion_population=pd.DataFrame(
+                fractional_number_density=level_seed.copy().set_axis(
+                    level_index
+                ),
+                ion_number_density=pd.DataFrame(
                     [[6e8], [4e8]], index=ion_index, columns=[17]
                 ),
-                absolute_level_population=pd.DataFrame(
+                absolute_level_number_density=pd.DataFrame(
                     [[4.5e8], [1.5e8]], index=level_index, columns=[17]
                 ),
                 tau_sobolev=pd.DataFrame([[-1.0]], columns=[17]),
@@ -83,29 +85,31 @@ def terminal_policy_evaluator() -> object:
                 setattr(result, field, pd.Series([value], index=[17]))
             if self.background_population is not None:
                 background_ions, background_levels = self.background_population
-                result.ion_population = pd.concat(
-                    [background_ions, result.ion_population]
+                result.ion_number_density = pd.concat(
+                    [background_ions, result.ion_number_density]
                 )
-                result.absolute_level_population = pd.concat(
-                    [background_levels, result.absolute_level_population]
+                result.absolute_level_number_density = pd.concat(
+                    [background_levels, result.absolute_level_number_density]
                 ).sort_index()
             if self.subnormal_parent is not None:
                 quanta, represented = self.subnormal_parent
                 quantum = np.nextafter(0.0, 1.0)
-                result.ion_population.loc[(28, 8), :] = quanta * quantum
+                result.ion_number_density.loc[(28, 8), :] = quanta * quantum
                 for level_number in range(26):
-                    result.absolute_level_population.loc[
+                    result.absolute_level_number_density.loc[
                         (28, 8, level_number), :
                     ] = quantum if represented else 0.0
             if self.invalid_field is not None:
                 field, value = self.invalid_field
                 getattr(result, field).iloc[0, 0] = value
             if self.corruption == "fractions":
-                result.normalized_population.iloc[:, 0] = [0.25, 0.75]
+                result.fractional_number_density.iloc[:, 0] = [0.25, 0.75]
             elif self.corruption == "shells":
-                result.ion_population.columns = [18]
+                result.ion_number_density.columns = [18]
             elif self.corruption == "missing_parent":
-                result.ion_population = result.ion_population.drop((2, 0))
+                result.ion_number_density = result.ion_number_density.drop(
+                    (2, 0)
+                )
             elif self.corruption == "missing_diagnostics":
                 del result.relative_level_residual
             return result
@@ -122,7 +126,7 @@ def terminal_policy_evaluator() -> object:
             return self.evaluate(
                 electron_density,
                 electron_temperature,
-                previous.normalized_population,
+                previous.fractional_number_density,
             )
 
     return Evaluator()
@@ -178,16 +182,16 @@ def test_terminal_guard_accepts_actual_partial_subnormal_allocation(
     ions.iloc[0, 0] = parent_quanta * quantum
     levels = levels.iloc[:level_count].copy()
     allocator = object.__new__(PlasmaEquilibriumEvaluator)
-    allocator.level_population_index = levels.index
+    allocator.level_number_density_index = levels.index
     allocator.dilute_radiation = None
     allocator.background_level_population_fraction = None
     allocator.equilibrium_species = (28, 8)
     # Empty selected-species override isolates the real background rescaling;
     # the terminal fixture supplies the separate physical helium species.
     state = SimpleNamespace(
-        full_population=levels * 0.0 + 1.0,
+        full_number_density=levels * 0.0 + 1.0,
         species_index=levels.index[:0],
-        normalized_population=pd.DataFrame(
+        fractional_number_density=pd.DataFrame(
             index=levels.index[:0], columns=[17]
         ),
     )
@@ -217,10 +221,12 @@ def test_terminal_guard_accepts_actual_partial_subnormal_allocation(
     pdt.assert_frame_equal(ions, original_ions, check_exact=True)
     pdt.assert_frame_equal(actual_levels, original_levels, check_exact=True)
     pdt.assert_frame_equal(
-        result.evaluation.ion_population.loc[[(28, 8)]], ions, check_exact=True
+        result.evaluation.ion_number_density.loc[[(28, 8)]],
+        ions,
+        check_exact=True,
     )
     pdt.assert_frame_equal(
-        result.evaluation.absolute_level_population.loc[levels.index],
+        result.evaluation.absolute_level_number_density.loc[levels.index],
         actual_levels,
         check_exact=True,
     )
@@ -269,7 +275,7 @@ def test_terminal_guard_bounds_partial_subnormal_difference(
     if abs(difference_quanta) == 13:
         result = solver.solve(*arguments)
         pdt.assert_frame_equal(
-            result.evaluation.absolute_level_population.loc[levels.index],
+            result.evaluation.absolute_level_number_density.loc[levels.index],
             levels,
             check_exact=True,
         )
@@ -445,13 +451,17 @@ def test_closed_level_policy_reports_measured_closure(
     [
         ("relative_level_residual", np.nan, "nonfinite relative level"),
         ("relative_level_residual", np.inf, "nonfinite relative level"),
-        ("absolute_level_population", np.nan, "invalid absolute_level"),
-        ("absolute_level_population", -1.0, "invalid absolute_level"),
-        ("ion_population", -1.0, "invalid ion_population"),
-        ("normalized_population", -1.0, "invalid normalized_population"),
-        ("normalized_population", 0.5, "normalization"),
-        ("absolute_level_population", 5e8, "level/ion totals"),
-        ("ion_population", 7e8, "level/ion totals"),
+        ("absolute_level_number_density", np.nan, "invalid absolute_level"),
+        ("absolute_level_number_density", -1.0, "invalid absolute_level"),
+        ("ion_number_density", -1.0, "invalid ion_number_density"),
+        (
+            "fractional_number_density",
+            -1.0,
+            "invalid fractional_number_density",
+        ),
+        ("fractional_number_density", 0.5, "normalization"),
+        ("absolute_level_number_density", 5e8, "level/ion totals"),
+        ("ion_number_density", 7e8, "level/ion totals"),
         ("tau_sobolev", np.inf, "invalid tau_sobolev"),
         ("beta_sobolev", np.nan, "invalid beta_sobolev"),
     ],
@@ -528,7 +538,7 @@ def test_level_policy_rejects_unknown_setting() -> None:
     "corruption,reason",
     [
         ("fractions", "selected-level fractions"),
-        ("shells", "misaligned ion_population"),
+        ("shells", "misaligned ion_number_density"),
         ("missing_parent", "level/ion totals"),
         ("nuclei", "conserved nuclei"),
         ("missing_element", "conserved nuclei"),
@@ -670,7 +680,7 @@ def test_terminal_physical_guard_preserves_exact_allocation_underflow_contract(
     if accepted:
         result = solver.solve(*arguments)
         npt.assert_equal(
-            result.evaluation.ion_population.loc[(28, 8), 17],
+            result.evaluation.ion_number_density.loc[(28, 8), 17],
             quanta * np.nextafter(0.0, 1.0),
         )
     else:

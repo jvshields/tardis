@@ -27,7 +27,7 @@ CHARGE_TOLERANCE = 1e-10
 MINIMUM_ELECTRON_DENSITY_FRACTION = np.finfo(float).eps
 
 
-class IonPopulationSolver:
+class IonNumberDensitySolver:
     """Solve ion populations from elemental ionization rate matrices."""
 
     def __init__(
@@ -92,17 +92,17 @@ class IonPopulationSolver:
 
         return np.hstack(balance_array)
 
-    def solve_element_populations_at_electron_density(
+    def solve_element_number_densities_at_electron_density(
         self,
         electron_density: npt.NDArray[np.float64],
         radiation_field: DilutePlanckianRadiationField
         | PlanckianRadiationField
         | None,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         level_to_continuum_saha_factor: pd.DataFrame,
@@ -120,13 +120,13 @@ class IonPopulationSolver:
             Fixed radiation field.
         thermal_electron_energy_distribution : tardis.plasma.electron_energy_distribution.ThermalElectronEnergyDistribution
             Fixed electron energy and temperature inputs.
-        lte_level_population : pandas.DataFrame
+        lte_level_number_density : pandas.DataFrame
             LTE level number density. Columns are cells.
-        estimated_level_population : pandas.DataFrame
+        estimated_level_number_density : pandas.DataFrame
             Previous estimated level number density. Columns are cells.
-        lte_ion_population : pandas.DataFrame
+        lte_ion_number_density : pandas.DataFrame
             LTE ion number density. Columns are cells.
-        estimated_ion_population : pandas.DataFrame
+        estimated_ion_number_density : pandas.DataFrame
             Previous estimated ion number density. Columns are cells.
         level_to_continuum_saha_factor : pandas.DataFrame
             Density-independent Lucy level-to-continuum Saha factor.
@@ -146,7 +146,7 @@ class IonPopulationSolver:
         Returns
         -------
         numpy.ndarray
-            Absolute ion populations ordered like ``ion_population_index`` and
+            Absolute ion populations ordered like ``ion_number_density_index`` and
             the elemental-density columns.
         """
         if (
@@ -165,10 +165,10 @@ class IonPopulationSolver:
             rate_matrices = self.rate_matrix_solver.solve(
                 radiation_field,
                 trial_electron_distribution,
-                lte_level_population,
-                estimated_level_population,
-                lte_ion_population,
-                estimated_ion_population,
+                lte_level_number_density,
+                estimated_level_number_density,
+                lte_ion_number_density,
+                estimated_ion_number_density,
                 partition_function,
                 boltzmann_factor,
                 level_to_continuum_saha_factor,
@@ -177,15 +177,17 @@ class IonPopulationSolver:
         else:
             rate_matrices = self.rate_matrix_solver.solve_prepared(
                 electron_density,
-                lte_level_population.columns,
+                lte_level_number_density.columns,
             )
 
-        ion_population_index = self.rate_matrix_solver.ion_population_index
-        ion_population = np.zeros(
-            (len(ion_population_index), len(rate_matrices.columns))
+        ion_number_density_index = (
+            self.rate_matrix_solver.ion_number_density_index
+        )
+        ion_number_density = np.zeros(
+            (len(ion_number_density_index), len(rate_matrices.columns))
         )
 
-        atomic_numbers = ion_population_index.get_level_values(
+        atomic_numbers = ion_number_density_index.get_level_values(
             "atomic_number"
         ).to_numpy()
 
@@ -201,8 +203,8 @@ class IonPopulationSolver:
             rate_matrix_atomic_numbers
         )
         elemental_number_density_array = elemental_number_density.to_numpy()
-        aligned_estimated_ion_population = estimated_ion_population.reindex(
-            index=ion_population_index,
+        aligned_estimated_ion_population = estimated_ion_number_density.reindex(
+            index=ion_number_density_index,
             columns=rate_matrices.columns,
             fill_value=0.0,
         ).fillna(0.0)
@@ -269,7 +271,7 @@ class IonPopulationSolver:
                         shell = rate_matrices.columns[shell_idx]
                         estimated_population = (
                             aligned_estimated_ion_population.loc[
-                                ion_population_index[population_idx], shell
+                                ion_number_density_index[population_idx], shell
                             ].to_numpy(dtype=np.float64)
                         )
                         estimated_population_sum = estimated_population.sum()
@@ -356,20 +358,22 @@ class IonPopulationSolver:
                             f"{singular_values[-1]:.3e}, "
                             f"condition_number={condition_number:.3e})."
                         ) from exc
-            nonfinite_populations = ~np.isfinite(
+            nonfinite_number_densities = ~np.isfinite(
                 populated_normalized_population
             ).all(axis=1)
-            minimum_population = populated_normalized_population.min(axis=1)
-            invalid_populations = nonfinite_populations | (
-                minimum_population < -1e-12
+            minimum_number_density = populated_normalized_population.min(axis=1)
+            invalid_number_densities = nonfinite_number_densities | (
+                minimum_number_density < -1e-12
             )
-            if np.any(invalid_populations):
-                populated_shell_idx = np.flatnonzero(invalid_populations)[0]
+            if np.any(invalid_number_densities):
+                populated_shell_idx = np.flatnonzero(invalid_number_densities)[
+                    0
+                ]
                 shell_idx = populated_shell_indices[populated_shell_idx]
                 raise PlasmaIonizationError(
                     "Nonfinite or negative ion population for atomic number "
                     f"{atomic_number}, shell {rate_matrices.columns[shell_idx]}."
-                    f"{minimum_population[populated_shell_idx]}."
+                    f"{minimum_number_density[populated_shell_idx]}."
                 )
 
             populated_normalized_population[
@@ -379,19 +383,19 @@ class IonPopulationSolver:
                 populated_normalized_population.sum(axis=1)[:, None]
             )
             populated_normalized_population[skipped_populated_shells] = 0.0
-            normalized_population = np.zeros(
+            fractional_number_density = np.zeros(
                 (len(matrices), matrices.shape[1]), dtype=np.float64
             )
-            normalized_population[populated_shell_indices] = (
+            fractional_number_density[populated_shell_indices] = (
                 populated_normalized_population
             )
 
-            ion_population[population_idx] = (
-                normalized_population.T * elemental_density
+            ion_number_density[population_idx] = (
+                fractional_number_density.T * elemental_density
             )
 
         self.rates_matrices = rate_matrices
-        return ion_population
+        return ion_number_density
 
     def solve(
         self,
@@ -400,10 +404,10 @@ class IonPopulationSolver:
         | None,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
         elemental_number_density: pd.DataFrame,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame | float,
         boltzmann_factor: pd.DataFrame,
         tolerance: float = 1e-10,  # Started at 1e-14 - testing
@@ -416,21 +420,21 @@ class IonPopulationSolver:
                 "level_to_continuum_saha_factor is required when charge "
                 "conservation is enabled."
             )
-        bound_level_index = lte_level_population.index.get_level_values(
+        bound_level_index = lte_level_number_density.index.get_level_values(
             "ion_number"
-        ) < lte_level_population.index.get_level_values("atomic_number")
+        ) < lte_level_number_density.index.get_level_values("atomic_number")
         return self._solve_charge_conserving(
             radiation_field,
             thermal_electron_energy_distribution,
             elemental_number_density,
-            lte_level_population.loc[bound_level_index],
-            estimated_level_population.loc[bound_level_index],
-            lte_ion_population,
-            estimated_ion_population,
+            lte_level_number_density.loc[bound_level_index],
+            estimated_level_number_density.loc[bound_level_index],
+            lte_ion_number_density,
+            estimated_ion_number_density,
             partition_function,
             boltzmann_factor.loc[bound_level_index],
             level_to_continuum_saha_factor.loc[
-                lte_level_population.index[bound_level_index]
+                lte_level_number_density.index[bound_level_index]
             ],
             tolerance,
             lte_ionization_factor=lte_ionization_factor,
@@ -443,10 +447,10 @@ class IonPopulationSolver:
         | PlanckianRadiationField
         | None,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         level_to_continuum_saha_factor: pd.DataFrame,
@@ -464,13 +468,13 @@ class IonPopulationSolver:
             Radiation field used to calculate ionization rates.
         thermal_electron_energy_distribution : ThermalElectronEnergyDistribution
             Electron energy distribution used by the rate-matrix solver.
-        lte_level_population : pd.DataFrame
+        lte_level_number_density : pd.DataFrame
             LTE level populations used by the rate-matrix solver.
-        estimated_level_population : pd.DataFrame
+        estimated_level_number_density : pd.DataFrame
             Estimated level populations used for lagged rate corrections.
-        lte_ion_population : pd.DataFrame
+        lte_ion_number_density : pd.DataFrame
             LTE ion populations used by the rate-matrix solver.
-        estimated_ion_population : pd.DataFrame
+        estimated_ion_number_density : pd.DataFrame
             Estimated ion populations used for lagged rate corrections.
         partition_function : pd.DataFrame
             Partition functions used by the rate-matrix solver.
@@ -492,24 +496,26 @@ class IonPopulationSolver:
             Absolute ion populations and normalized charge residuals for each
             shell.
         """
-        ion_population = self.solve_element_populations_at_electron_density(
-            electron_density,
-            radiation_field,
-            thermal_electron_energy_distribution,
-            lte_level_population,
-            estimated_level_population,
-            lte_ion_population,
-            estimated_ion_population,
-            partition_function,
-            boltzmann_factor,
-            level_to_continuum_saha_factor,
-            elemental_number_density,
-            lte_ionization_factor=lte_ionization_factor,
-            maximum_electron_density=maximum_electron_density,
+        ion_number_density = (
+            self.solve_element_number_densities_at_electron_density(
+                electron_density,
+                radiation_field,
+                thermal_electron_energy_distribution,
+                lte_level_number_density,
+                estimated_level_number_density,
+                lte_ion_number_density,
+                estimated_ion_number_density,
+                partition_function,
+                boltzmann_factor,
+                level_to_continuum_saha_factor,
+                elemental_number_density,
+                lte_ionization_factor=lte_ionization_factor,
+                maximum_electron_density=maximum_electron_density,
+            )
         )
         charge_density = (
-            ion_population
-            * self.rate_matrix_solver.ion_population_index.get_level_values(
+            ion_number_density
+            * self.rate_matrix_solver.ion_number_density_index.get_level_values(
                 "ion_number"
             ).to_numpy()[:, None]
         ).sum(axis=0)
@@ -517,7 +523,7 @@ class IonPopulationSolver:
         charge_residual = (charge_density - electron_density) / np.where(
             maximum_electron_density == 0.0, 1.0, maximum_electron_density
         )
-        return ion_population, charge_residual
+        return ion_number_density, charge_residual
 
     def solve_shell_charge(
         self,
@@ -527,10 +533,10 @@ class IonPopulationSolver:
         | PlanckianRadiationField
         | None,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         level_to_continuum_saha_factor: pd.DataFrame,
@@ -550,13 +556,13 @@ class IonPopulationSolver:
             do not require one.
         thermal_electron_energy_distribution : ThermalElectronEnergyDistribution
             Electron energy distribution used by the rate-matrix solver.
-        lte_level_population : pd.DataFrame
+        lte_level_number_density : pd.DataFrame
             LTE level populations used by the rate-matrix solver.
-        estimated_level_population : pd.DataFrame
+        estimated_level_number_density : pd.DataFrame
             Estimated level populations used for lagged rate corrections.
-        lte_ion_population : pd.DataFrame
+        lte_ion_number_density : pd.DataFrame
             LTE ion populations used by the rate-matrix solver.
-        estimated_ion_population : pd.DataFrame
+        estimated_ion_number_density : pd.DataFrame
             Estimated ion populations used for lagged rate corrections.
         partition_function : pd.DataFrame
             Partition functions used by the rate-matrix solver.
@@ -602,12 +608,14 @@ class IonPopulationSolver:
             if isinstance(partition_function, pd.DataFrame)
             else partition_function
         )
-        shell_lte_level_population = lte_level_population[shell_columns]
-        shell_estimated_level_population = estimated_level_population[
+        shell_lte_level_number_density = lte_level_number_density[shell_columns]
+        shell_estimated_level_number_density = estimated_level_number_density[
             shell_columns
         ]
-        shell_lte_ion_population = lte_ion_population[shell_columns]
-        shell_estimated_ion_population = estimated_ion_population[shell_columns]
+        shell_lte_ion_number_density = lte_ion_number_density[shell_columns]
+        shell_estimated_ion_number_density = estimated_ion_number_density[
+            shell_columns
+        ]
         shell_boltzmann_factor = boltzmann_factor[shell_columns]
         shell_level_to_continuum_saha_factor = level_to_continuum_saha_factor[
             shell_columns
@@ -631,10 +639,10 @@ class IonPopulationSolver:
                 electron_density,
                 shell_radiation_field,
                 shell_electron_distribution,
-                shell_lte_level_population,
-                shell_estimated_level_population,
-                shell_lte_ion_population,
-                shell_estimated_ion_population,
+                shell_lte_level_number_density,
+                shell_estimated_level_number_density,
+                shell_lte_ion_number_density,
+                shell_estimated_ion_number_density,
                 shell_partition_function,
                 shell_boltzmann_factor,
                 shell_level_to_continuum_saha_factor,
@@ -670,10 +678,10 @@ class IonPopulationSolver:
             terminal_electron_density,
             shell_radiation_field,
             shell_electron_distribution,
-            shell_lte_level_population,
-            shell_estimated_level_population,
-            shell_lte_ion_population,
-            shell_estimated_ion_population,
+            shell_lte_level_number_density,
+            shell_estimated_level_number_density,
+            shell_lte_ion_number_density,
+            shell_estimated_ion_number_density,
             shell_partition_function,
             shell_boltzmann_factor,
             shell_level_to_continuum_saha_factor,
@@ -697,10 +705,10 @@ class IonPopulationSolver:
         | None,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
         elemental_number_density: pd.DataFrame,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         level_to_continuum_saha_factor: pd.DataFrame,
@@ -718,13 +726,13 @@ class IonPopulationSolver:
             number densities.
         elemental_number_density : pd.DataFrame
             Elemental number densities indexed by atomic number and shell.
-        lte_level_population : pd.DataFrame
+        lte_level_number_density : pd.DataFrame
             LTE level populations used by the rate-matrix solver.
-        estimated_level_population : pd.DataFrame
+        estimated_level_number_density : pd.DataFrame
             Estimated level populations used for lagged rate corrections.
-        lte_ion_population : pd.DataFrame
+        lte_ion_number_density : pd.DataFrame
             LTE ion populations used by the rate-matrix solver.
-        estimated_ion_population : pd.DataFrame
+        estimated_ion_number_density : pd.DataFrame
             Estimated ion populations used for lagged rate corrections.
         partition_function : pd.DataFrame
             Partition functions used by the rate-matrix solver.
@@ -764,8 +772,8 @@ class IonPopulationSolver:
             len(elemental_number_density.columns), dtype=bool
         )
 
-        estimated_population_indices: npt.NDArray[np.intp] | None = None
-        solution_population_indices: npt.NDArray[np.intp] | None = None
+        estimated_number_density_indices: npt.NDArray[np.intp] | None = None
+        solution_number_density_indices: npt.NDArray[np.intp] | None = None
 
         for iteration in range(self.max_solver_iterations):
             logger.debug("Ion solver iteration %d", iteration + 1)
@@ -783,8 +791,8 @@ class IonPopulationSolver:
                 preparation_start_time = perf_counter()
                 prepare_rate_matrix(
                     thermal_electron_energy_distribution,
-                    estimated_level_population,
-                    estimated_ion_population,
+                    estimated_level_number_density,
+                    estimated_ion_number_density,
                     partition_function,
                     boltzmann_factor,
                     level_to_continuum_saha_factor,
@@ -823,10 +831,10 @@ class IonPopulationSolver:
                     maximum_electron_density_array[shell_idx],
                     radiation_field,
                     thermal_electron_energy_distribution,
-                    lte_level_population,
-                    estimated_level_population,
-                    lte_ion_population,
-                    estimated_ion_population,
+                    lte_level_number_density,
+                    estimated_level_number_density,
+                    lte_ion_number_density,
+                    estimated_ion_number_density,
                     partition_function,
                     boltzmann_factor,
                     level_to_continuum_saha_factor,
@@ -849,15 +857,15 @@ class IonPopulationSolver:
                 iteration + 1,
             )
             charge_balance_start_time = perf_counter()
-            ion_population_solution, charge_residual = (
+            ion_number_density_solution, charge_residual = (
                 self.solve_charge_balance(
                     electron_density,
                     radiation_field,
                     thermal_electron_energy_distribution,
-                    lte_level_population,
-                    estimated_level_population,
-                    lte_ion_population,
-                    estimated_ion_population,
+                    lte_level_number_density,
+                    estimated_level_number_density,
+                    lte_ion_number_density,
+                    estimated_ion_number_density,
                     partition_function,
                     boltzmann_factor,
                     level_to_continuum_saha_factor,
@@ -872,20 +880,18 @@ class IonPopulationSolver:
                 iteration + 1,
                 perf_counter() - charge_balance_start_time,
             )
-            if estimated_population_indices is None:
-                solution_indices = (
-                    self.rate_matrix_solver.ion_population_index.get_indexer(
-                        estimated_ion_population.index
-                    )
+            if estimated_number_density_indices is None:
+                solution_indices = self.rate_matrix_solver.ion_number_density_index.get_indexer(
+                    estimated_ion_number_density.index
                 )
-                estimated_population_indices = np.flatnonzero(
+                estimated_number_density_indices = np.flatnonzero(
                     solution_indices >= 0
                 )
-                solution_population_indices = solution_indices[
-                    estimated_population_indices
+                solution_number_density_indices = solution_indices[
+                    estimated_number_density_indices
                 ]
             active_shell_indices = np.flatnonzero(~converged_shells)
-            if len(estimated_population_indices) == 0:
+            if len(estimated_number_density_indices) == 0:
                 population_converged = np.ones_like(
                     converged_shells, dtype=bool
                 )
@@ -894,13 +900,17 @@ class IonPopulationSolver:
                 maximum_population_shell = None
             else:
                 population_delta = (
-                    estimated_ion_population.to_numpy()[
-                        estimated_population_indices
+                    estimated_ion_number_density.to_numpy()[
+                        estimated_number_density_indices
                     ]
-                    - ion_population_solution[solution_population_indices]
+                    - ion_number_density_solution[
+                        solution_number_density_indices
+                    ]
                 ) / np.maximum(
                     np.abs(
-                        ion_population_solution[solution_population_indices]
+                        ion_number_density_solution[
+                            solution_number_density_indices
+                        ]
                     ),
                     1e-300,
                 )
@@ -923,7 +933,7 @@ class IonPopulationSolver:
                     np.argmax(ranking_residual), ranking_residual.shape
                 )
                 shell_idx = active_shell_indices[active_shell_position]
-                estimated_population_idx = estimated_population_indices[
+                estimated_population_idx = estimated_number_density_indices[
                     population_position
                 ]
                 maximum_population_residual = active_population_residual[
@@ -931,7 +941,7 @@ class IonPopulationSolver:
                 ]
                 maximum_population_ion_stage = tuple(
                     int(index_value)
-                    for index_value in estimated_ion_population.index[
+                    for index_value in estimated_ion_number_density.index[
                         estimated_population_idx
                     ]
                 )
@@ -1043,8 +1053,8 @@ class IonPopulationSolver:
                 )
                 return (
                     pd.DataFrame(
-                        ion_population_solution,
-                        index=self.rate_matrix_solver.ion_population_index,
+                        ion_number_density_solution,
+                        index=self.rate_matrix_solver.ion_number_density_index,
                         columns=elemental_number_density.columns,
                     ),
                     pd.Series(
@@ -1053,30 +1063,34 @@ class IonPopulationSolver:
                     ),
                 )
 
-            if len(estimated_population_indices) != 0:
-                estimated_ion_population = estimated_ion_population.copy()
-                estimated_ion_population.iloc[estimated_population_indices] = (
-                    ion_population_solution[solution_population_indices]
+            if len(estimated_number_density_indices) != 0:
+                estimated_ion_number_density = (
+                    estimated_ion_number_density.copy()
                 )
-                level_ion_index = estimated_level_population.index.droplevel(
-                    "level_number"
-                )
-                level_solution_indices = (
-                    self.rate_matrix_solver.ion_population_index.get_indexer(
-                        level_ion_index
+                estimated_ion_number_density.iloc[
+                    estimated_number_density_indices
+                ] = ion_number_density_solution[solution_number_density_indices]
+                level_ion_index = (
+                    estimated_level_number_density.index.droplevel(
+                        "level_number"
                     )
                 )
+                level_solution_indices = self.rate_matrix_solver.ion_number_density_index.get_indexer(
+                    level_ion_index
+                )
                 solved_levels = level_solution_indices >= 0
-                level_totals = estimated_level_population.groupby(
+                level_totals = estimated_level_number_density.groupby(
                     level=["atomic_number", "ion_number"]
                 ).transform("sum")
-                level_fractions = estimated_level_population.divide(
+                level_fractions = estimated_level_number_density.divide(
                     level_totals.where(level_totals != 0.0, 1.0)
                 )
-                estimated_level_population = estimated_level_population.copy()
-                estimated_level_population.iloc[solved_levels] = (
+                estimated_level_number_density = (
+                    estimated_level_number_density.copy()
+                )
+                estimated_level_number_density.iloc[solved_levels] = (
                     level_fractions.to_numpy()[solved_levels]
-                    * ion_population_solution[
+                    * ion_number_density_solution[
                         level_solution_indices[solved_levels]
                     ]
                 )
@@ -1087,7 +1101,7 @@ class IonPopulationSolver:
         )
 
 
-class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
+class FixedElectronDensityIonNumberDensitySolver(IonNumberDensitySolver):
     """Solve ion populations for a fixed electron density."""
 
     def solve(
@@ -1096,27 +1110,27 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
         | PlanckianRadiationField,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
         elemental_number_density: pd.DataFrame,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         tolerance: float = 1e-14,
         lte_ionization_factor: pd.DataFrame | None = None,
     ) -> tuple[pd.DataFrame, pd.Series]:
         """Solve ion populations without imposing charge conservation."""
-        bound_level_index = lte_level_population.index.get_level_values(
+        bound_level_index = lte_level_number_density.index.get_level_values(
             "ion_number"
-        ) < lte_level_population.index.get_level_values("atomic_number")
+        ) < lte_level_number_density.index.get_level_values("atomic_number")
         return self._solve_fixed_electron_density(
             radiation_field,
             thermal_electron_energy_distribution,
             elemental_number_density,
-            lte_level_population.loc[bound_level_index],
-            estimated_level_population.loc[bound_level_index],
-            lte_ion_population,
-            estimated_ion_population,
+            lte_level_number_density.loc[bound_level_index],
+            estimated_level_number_density.loc[bound_level_index],
+            lte_ion_number_density,
+            estimated_ion_number_density,
             partition_function,
             boltzmann_factor.loc[bound_level_index],
             tolerance,
@@ -1129,10 +1143,10 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
         | PlanckianRadiationField,
         thermal_electron_energy_distribution: ThermalElectronEnergyDistribution,
         elemental_number_density: pd.DataFrame,
-        lte_level_population: pd.DataFrame,
-        estimated_level_population: pd.DataFrame,
-        lte_ion_population: pd.DataFrame,
-        estimated_ion_population: pd.DataFrame,
+        lte_level_number_density: pd.DataFrame,
+        estimated_level_number_density: pd.DataFrame,
+        lte_ion_number_density: pd.DataFrame,
+        estimated_ion_number_density: pd.DataFrame,
         partition_function: pd.DataFrame,
         boltzmann_factor: pd.DataFrame,
         tolerance: float,
@@ -1150,13 +1164,13 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
         elemental_number_density : pandas.DataFrame
             Elemental number density indexed by atomic number, with cells in
             the columns.
-        lte_level_population : pandas.DataFrame
+        lte_level_number_density : pandas.DataFrame
             LTE level number density.
-        estimated_level_population : pandas.DataFrame
+        estimated_level_number_density : pandas.DataFrame
             Current estimated level number density.
-        lte_ion_population : pandas.DataFrame
+        lte_ion_number_density : pandas.DataFrame
             LTE ion number density.
-        estimated_ion_population : pandas.DataFrame
+        estimated_ion_number_density : pandas.DataFrame
             Current estimated ion number density.
         partition_function : pandas.DataFrame or float
             Partition function used by the rate solvers.
@@ -1178,10 +1192,10 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
             self.rates_matrices = self.rate_matrix_solver.solve(
                 radiation_field,
                 new_electron_energy_distribution,
-                lte_level_population,
-                estimated_level_population,
-                lte_ion_population,
-                estimated_ion_population,
+                lte_level_number_density,
+                estimated_level_number_density,
+                lte_ion_number_density,
+                estimated_ion_number_density,
                 partition_function,
                 boltzmann_factor,
                 lte_ionization_factor=lte_ionization_factor,
@@ -1200,32 +1214,36 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
                 )
                 solved_matrices[cell] = solved_matrix
 
-            ion_population_solution = pd.DataFrame(
+            ion_number_density_solution = pd.DataFrame(
                 np.vstack(solved_matrices.to_numpy()[0]).T,
-                index=self.rate_matrix_solver.ion_population_index,
+                index=self.rate_matrix_solver.ion_number_density_index,
                 columns=self.rates_matrices.columns,
             )
 
-            if (ion_population_solution < 0).any().any():
-                ion_population_solution[ion_population_solution < 0] = 0.0
+            if (ion_number_density_solution < 0).any().any():
+                ion_number_density_solution[ion_number_density_solution < 0] = (
+                    0.0
+                )
 
-            electron_population_solution = (
-                ion_population_solution
-                * ion_population_solution.index.get_level_values("ion_number")
+            electron_number_density_solution = (
+                ion_number_density_solution
+                * ion_number_density_solution.index.get_level_values(
+                    "ion_number"
+                )
                 .to_numpy()[np.newaxis]
                 .T
             ).sum()
 
-            estimated_solution = ion_population_solution.loc[
-                estimated_ion_population.index
+            estimated_solution = ion_number_density_solution.loc[
+                estimated_ion_number_density.index
             ]
             delta_ion = (
-                estimated_ion_population - estimated_solution
+                estimated_ion_number_density - estimated_solution
             ) / estimated_solution
             delta_electron = (
                 new_electron_energy_distribution.number_density.value
-                - electron_population_solution
-            ) / electron_population_solution
+                - electron_number_density_solution
+            ) / electron_number_density_solution
 
             if (
                 np.all(np.abs(delta_ion) < tolerance).any().any()
@@ -1237,9 +1255,9 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
                 )
                 break
 
-            estimated_ion_population = estimated_solution
+            estimated_ion_number_density = estimated_solution
             new_electron_energy_distribution.number_density = (
-                electron_population_solution.to_numpy() * u.cm**-3
+                electron_number_density_solution.to_numpy() * u.cm**-3
             )
         else:
             logger.warning(
@@ -1247,4 +1265,4 @@ class FixedElectronDensityIonPopulationSolver(IonPopulationSolver):
                 iteration,
             )
 
-        return ion_population_solution, electron_population_solution
+        return ion_number_density_solution, electron_number_density_solution

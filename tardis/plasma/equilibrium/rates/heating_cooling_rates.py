@@ -52,10 +52,10 @@ class BoundFreeThermalRates:
 
     def solve(
         self,
-        level_population: pd.DataFrame,
-        ion_population: pd.DataFrame,
+        level_number_density: pd.DataFrame,
+        ion_number_density: pd.DataFrame,
         thermal_electron_distribution: ThermalElectronEnergyDistribution,
-        level_population_ratio: pd.DataFrame,
+        level_number_density_ratio: pd.DataFrame,
         radiation_field: DilutePlanckianRadiationField | None = None,
         bound_free_heating_estimator: pd.DataFrame | None = None,
         stimulated_recombination_estimator: pd.DataFrame | None = None,
@@ -65,13 +65,13 @@ class BoundFreeThermalRates:
 
         Parameters
         ----------
-        level_population : pd.DataFrame
+        level_number_density : pd.DataFrame
             Estimated level number density. Columns represent cells.
-        ion_population : pd.DataFrame
+        ion_number_density : pd.DataFrame
             Estimated ion number density. Columns represent cells.
         thermal_electron_distribution : ThermalElectronEnergyDistribution
             Electron energy distribution containing the number density, temperature and energy.
-        level_population_ratio : pd.DataFrame
+        level_number_density_ratio : pd.DataFrame
             Saha factor for the ion populations as defined in Lucy 03 equation 14. Columns represent cells.
         radiation_field : RadiationField, optional
             A radiation field that can compute its mean intensity.
@@ -120,7 +120,7 @@ class BoundFreeThermalRates:
                     self.photoionization_block_references,
                 ),
                 index=self.photoionization_index,
-                columns=level_population.columns,
+                columns=level_number_density.columns,
             )
         else:
             raise ValueError(
@@ -129,15 +129,15 @@ class BoundFreeThermalRates:
 
         heating_rate = (
             integrated_heating_coefficient
-            * level_population.loc[integrated_heating_coefficient.index]
+            * level_number_density.loc[integrated_heating_coefficient.index]
         ).sum()
 
         ### COOLING
 
         cooling_rate = self.calculate_cooling_rate(
-            ion_population,
+            ion_number_density,
             thermal_electron_distribution,
-            level_population_ratio,
+            level_number_density_ratio,
             stimulated_recombination_estimator,
             case_b_species,
         ).sum()
@@ -146,9 +146,9 @@ class BoundFreeThermalRates:
 
     def calculate_cooling_rate(
         self,
-        ion_population: pd.DataFrame,
+        ion_number_density: pd.DataFrame,
         thermal_electron_distribution: ThermalElectronEnergyDistribution,
-        level_population_ratio: pd.DataFrame,
+        level_number_density_ratio: pd.DataFrame,
         stimulated_recombination_estimator: pd.DataFrame | None = None,
         case_b_species: Collection[tuple[int, int]] = (),
     ) -> pd.DataFrame:
@@ -156,11 +156,11 @@ class BoundFreeThermalRates:
 
         Parameters
         ----------
-        ion_population : pandas.DataFrame
+        ion_number_density : pandas.DataFrame
             Ion densities by shell in cm^-3.
         thermal_electron_distribution : ThermalElectronEnergyDistribution
             Electron temperature and density.
-        level_population_ratio : pandas.DataFrame
+        level_number_density_ratio : pandas.DataFrame
             Density-independent level-to-continuum Saha factor.
         stimulated_recombination_estimator : pandas.DataFrame, optional
             Level-resolved stimulated recombination cooling coefficients.
@@ -208,7 +208,7 @@ class BoundFreeThermalRates:
                 self.photoionization_block_references,
             ),
             index=self.photoionization_index,
-            columns=ion_population.columns,
+            columns=ion_number_density.columns,
         )
 
         # optically thick Lymann ground state handling, see Lucy 2003
@@ -236,7 +236,7 @@ class BoundFreeThermalRates:
 
         ion_cooling_factor = (
             thermal_electron_distribution.number_density.value
-            * ion_population.loc[upper_ion_index].to_numpy()
+            * ion_number_density.loc[upper_ion_index].to_numpy()
         )
 
         def align_level_population_ratio(
@@ -244,7 +244,7 @@ class BoundFreeThermalRates:
         ) -> pd.DataFrame:
             """Fill ratios only for levels whose upper ion is absent."""
             missing_index = required_index[
-                ~required_index.isin(level_population_ratio.index)
+                ~required_index.isin(level_number_density_ratio.index)
             ]
             if len(missing_index) > 0:
                 missing_upper_ion_index = pd.MultiIndex.from_arrays(
@@ -254,7 +254,7 @@ class BoundFreeThermalRates:
                     ],
                     names=["atomic_number", "ion_number"],
                 )
-                missing_upper_ion_population = ion_population.loc[
+                missing_upper_ion_population = ion_number_density.loc[
                     missing_upper_ion_index
                 ].to_numpy()
                 if np.any(missing_upper_ion_population != 0.0):
@@ -262,7 +262,7 @@ class BoundFreeThermalRates:
                         "Missing level population ratios for populated "
                         f"recombining levels: {missing_index.tolist()}."
                     )
-            return level_population_ratio.reindex(
+            return level_number_density_ratio.reindex(
                 required_index, fill_value=0.0
             )
 
@@ -300,13 +300,13 @@ class FreeFreeThermalRates:
         self.cooling_constant = 1.426e-27  # in cgs units (see Osterbrock 1974)
 
     def heating_factor(
-        self, ion_population: pd.DataFrame, electron_density: float
+        self, ion_number_density: pd.DataFrame, electron_density: float
     ) -> pd.Series:
         """Compute the free-free heating factor.
 
         Parameters
         ----------
-        ion_population : pd.DataFrame
+        ion_number_density : pd.DataFrame
             Ion number density. Columns represent cells.
         electron_density : float
             Electron number density value.
@@ -317,11 +317,11 @@ class FreeFreeThermalRates:
             The free-free heating factor for all cells.
         """
         ionic_charge_squared = np.square(
-            ion_population.index.get_level_values(1).to_numpy()
+            ion_number_density.index.get_level_values(1).to_numpy()
         )
         heating_factor = (
             electron_density
-            * ion_population.multiply(ionic_charge_squared, axis=0).sum()
+            * ion_number_density.multiply(ionic_charge_squared, axis=0).sum()
         )
         return heating_factor
 
@@ -341,7 +341,7 @@ class FreeFreeThermalRates:
         self,
         heating_estimator: pd.DataFrame,
         thermal_electron_distribution: ThermalElectronEnergyDistribution,
-        ion_population: pd.DataFrame,
+        ion_number_density: pd.DataFrame,
     ) -> tuple[pd.Series, pd.Series]:
         """Compute the free-free heating and cooling rates for the input plasma conditions.
 
@@ -351,7 +351,7 @@ class FreeFreeThermalRates:
             Montecarlo free-free heating estimator value. Columns represent cells.
         thermal_electron_distribution : ThermalElectronEnergyDistribution
             Electron energy distribution containing the number density, temperature and energy.
-        ion_population : pd.DataFrame
+        ion_number_density : pd.DataFrame
             Ion number density. Columns represent cells.
 
         Returns
@@ -363,7 +363,7 @@ class FreeFreeThermalRates:
         # Lucy 03 Eq 47
 
         heating_factor = self.heating_factor(
-            ion_population,
+            ion_number_density,
             thermal_electron_distribution.number_density.cgs.value,
         )
 
@@ -406,10 +406,10 @@ class CollisionalIonizationThermalRates:
     def solve(
         self,
         electron_density: u.Quantity,
-        ion_population: pd.DataFrame,
-        level_population: pd.DataFrame,
+        ion_number_density: pd.DataFrame,
+        level_number_density: pd.DataFrame,
         collisional_ionization_rate_coefficient: pd.DataFrame,
-        level_population_ratio: pd.DataFrame,
+        level_number_density_ratio: pd.DataFrame,
         case_b_species: Collection[tuple[int, int]] = (),
     ) -> tuple[pd.Series, pd.Series]:
         """Compute the collisional ionization heating and cooling rates.
@@ -418,13 +418,13 @@ class CollisionalIonizationThermalRates:
         ----------
         electron_density : u.Quantity
             Electron number density with units.
-        ion_population : pd.DataFrame
+        ion_number_density : pd.DataFrame
             Ion number density. Columns represent cells.
-        level_population : pd.DataFrame
+        level_number_density : pd.DataFrame
             Level number density. Columns represent cells.
         collisional_ionization_rate_coefficient : pd.DataFrame
             Collisional ionization rate coefficients. Columns represent cells.
-        level_population_ratio : pd.DataFrame
+        level_number_density_ratio : pd.DataFrame
             Saha factor for the ion populations as defined in Lucy 03 equation 14. Columns represent cells.
         case_b_species : collection of tuple[int, int], optional
             Bound ions whose ground three-body recombination heating is suppressed.
@@ -448,9 +448,9 @@ class CollisionalIonizationThermalRates:
                 level_index.get_level_values("atomic_number"),
                 level_index.get_level_values("ion_number") + 1,
             ],
-            names=ion_population.index.names,
+            names=ion_number_density.index.names,
         )
-        upper_ion_population = ion_population.reindex(
+        upper_ion_population = ion_number_density.reindex(
             upper_ion_index, fill_value=0.0
         )
         upper_ion_population.index = level_index
@@ -458,13 +458,15 @@ class CollisionalIonizationThermalRates:
         heating_rate = suppress_ground_recombination(
             electron_density.cgs.value
             * upper_ion_population
-            * level_population_ratio.reindex(level_index, fill_value=0.0)
+            * level_number_density_ratio.reindex(level_index, fill_value=0.0)
             * rate_factor,
             case_b_species,
         ).sum()
 
         cooling_rate = (
-            level_population.loc[collisional_ionization_rate_coefficient.index]
+            level_number_density.loc[
+                collisional_ionization_rate_coefficient.index
+            ]
             * rate_factor
         ).sum()
 
@@ -491,7 +493,7 @@ class CollisionalBoundThermalRates:
         electron_density: u.Quantity,
         collisional_deexcitation_rate_coefficient: pd.DataFrame,
         collisional_excitation_rate_coefficient: pd.DataFrame,
-        level_population: pd.DataFrame,
+        level_number_density: pd.DataFrame,
     ) -> tuple[pd.Series, pd.Series]:
         """Compute the collisional bound heating and cooling rates.
 
@@ -503,7 +505,7 @@ class CollisionalBoundThermalRates:
             Collisional deexcitation rate coefficients. Columns represent cells.
         collisional_excitation_rate_coefficient : pd.DataFrame
             Collisional excitation rate coefficients. Columns represent cells.
-        level_population : pd.DataFrame
+        level_number_density : pd.DataFrame
             Level number density. Columns represent cells.
 
         Returns
@@ -518,8 +520,8 @@ class CollisionalBoundThermalRates:
             "level_number_lower"
         )
 
-        lower_level_number_density = level_population.loc[lower_index]
-        upper_level_number_density = level_population.loc[upper_index]
+        lower_level_number_density = level_number_density.loc[lower_index]
+        upper_level_number_density = level_number_density.loc[upper_index]
 
         ### HEATING
         # Lucy (2003), Section 6.4: the de-excitation counterpart to Eq. (31).
@@ -548,8 +550,12 @@ class CollisionalBoundThermalRates:
         ).sum(axis=0)
 
         # Convert to Series with proper index
-        heating_rate = pd.Series(heating_rate, index=level_population.columns)
-        cooling_rate = pd.Series(cooling_rate, index=level_population.columns)
+        heating_rate = pd.Series(
+            heating_rate, index=level_number_density.columns
+        )
+        cooling_rate = pd.Series(
+            cooling_rate, index=level_number_density.columns
+        )
 
         return heating_rate, cooling_rate
 

@@ -15,7 +15,7 @@ from tardis.plasma.electron_energy_distribution import (
 )
 from tardis.plasma.equilibrium.evaluator import (
     PlasmaEquilibriumEvaluator,
-    calculate_lte_populations,
+    calculate_lte_number_densities,
 )
 from tardis.plasma.equilibrium.inputs import (
     DiluteRadiationInputs,
@@ -23,7 +23,9 @@ from tardis.plasma.equilibrium.inputs import (
     ShellNumberDensity,
     SobolevInputs,
 )
-from tardis.plasma.equilibrium.ion_populations import IonPopulationSolver
+from tardis.plasma.equilibrium.ion_number_densities import (
+    IonNumberDensitySolver,
+)
 from tardis.plasma.equilibrium.rate_matrix import (
     EstimatedIonRateMatrix,
     RateMatrix,
@@ -45,7 +47,7 @@ def test_explicit_case_b_policy_propagates_and_resets(
     """
     evaluator = toy_evaluator
     owner = EstimatedIonRateMatrix(None, None)
-    evaluator.ion_population_solver = IonPopulationSolver(owner)
+    evaluator.ion_number_density_solver = IonNumberDensitySolver(owner)
     expected: frozenset[tuple[int, int]] = frozenset()
     explicit = False
 
@@ -67,10 +69,10 @@ def test_explicit_case_b_policy_propagates_and_resets(
                 assert "case_b_species" not in kwargs
             return pd.Series([0.0], index=[0]), pd.Series([0.0], index=[0])
 
-    monkeypatch.setattr(evaluator.ion_population_solver, "solve", solve)
+    monkeypatch.setattr(evaluator.ion_number_density_solver, "solve", solve)
     evaluator.thermal_balance_solver = ThermalSolver()
     seed = pd.DataFrame(
-        [0.5, 0.5], index=evaluator.level_population_index, columns=[0]
+        [0.5, 0.5], index=evaluator.level_number_density_index, columns=[0]
     )
     for policy in [None, ((2, 0),), (), ((2, 0),), None]:
         evaluator.case_b_species = policy
@@ -157,18 +159,18 @@ def test_background_excitation_uses_dilute_weights_not_input_fractions(
         [(1, 0, 0), (1, 0, 1), (3, 0, 0), (3, 0, 1)],
         names=["atomic_number", "ion_number", "level_number"],
     )
-    toy_evaluator.level_population_index = levels
+    toy_evaluator.level_number_density_index = levels
     toy_evaluator.dilute_radiation = SimpleNamespace(
         level_boltzmann_factor=pd.DataFrame(
             [[1.0], [1.0], [1.0], [4.0]], index=levels, columns=[0]
         ),
     )
     state = SimpleNamespace(
-        full_population=pd.DataFrame(
+        full_number_density=pd.DataFrame(
             [[1.0], [1.0], [9.0], [1.0]], index=levels, columns=[0]
         ),
         species_index=levels[:2],
-        normalized_population=pd.DataFrame(
+        fractional_number_density=pd.DataFrame(
             [[0.25], [0.75]], index=levels[:2], columns=[0]
         ),
     )
@@ -252,7 +254,7 @@ def toy_evaluator() -> PlasmaEquilibriumEvaluator:
         ZeroElectronRateSolver(),
         levels,
     )
-    population_geometry = ShellNumberDensity(
+    number_density_geometry = ShellNumberDensity(
         1.0e10, np.array([1.0e10, 0.0]), np.array([0, 1])
     )
     sobolev_inputs = SobolevInputs(
@@ -276,7 +278,7 @@ def toy_evaluator() -> PlasmaEquilibriumEvaluator:
         ionization_data,
         rate_matrix_solver,
         pd.DataFrame([1.0], index=line_index),
-        (population_geometry,),
+        (number_density_geometry,),
         (sobolev_inputs,),
         level_index,
         (1, 0),
@@ -309,7 +311,7 @@ def test_evaluator_solves_reduced_levels_and_rebuilds_sobolev_state(
     """Evaluate a small fixed candidate without a plasma object."""
     evaluator = toy_evaluator
     estimators = evaluator.estimators_continuum
-    level_index = evaluator.level_population_index
+    level_index = evaluator.level_number_density_index
 
     result = evaluator.evaluate(
         np.array([1.0e9]),  # Trial electron density (cm⁻³).
@@ -317,8 +319,8 @@ def test_evaluator_solves_reduced_levels_and_rebuilds_sobolev_state(
         pd.DataFrame([[0.5], [0.5]], index=level_index, columns=[0]),
     )
 
-    npt.assert_allclose(result.normalized_population[0].sum(), 1.0)
-    assert np.all(result.normalized_population[0] >= 0.0)
+    npt.assert_allclose(result.fractional_number_density[0].sum(), 1.0)
+    assert np.all(result.fractional_number_density[0] >= 0.0)
     assert result.diagnostic_ion_ratio.iloc[0] >= 0.0
     npt.assert_allclose(result.beta_sobolev.to_numpy(), [[1.0]])
     npt.assert_allclose(result.trial_level_residual.to_numpy()[0], [0.0])
@@ -350,16 +352,16 @@ def test_evaluator_solves_reduced_levels_and_rebuilds_sobolev_state(
 def test_evaluator_finds_same_unique_root_from_distinct_initial_guesses(
     toy_evaluator: PlasmaEquilibriumEvaluator,
 ) -> None:
-    """Find the same two-level equilibrium from distinct initial populations.
+    """Find the same two-level equilibrium from distinct initial number densities.
 
-    Claim: A unique level equilibrium does not depend on its initial population.
+    Claim: A unique level equilibrium does not depend on its initial number density.
     Regime: One shell, two neutral-hydrogen levels, fixed electron density and
     temperature, and two normalized initial guesses on opposite sides of the
     root.
     Verification: Initial-guess independence is a metamorphic relation; both
-    solutions must also conserve population and close the level equations.
+    solutions must also conserve number density and close the level equations.
     """
-    level_index = toy_evaluator.level_population_index
+    level_index = toy_evaluator.level_number_density_index
     low_excitation_initial_guess = pd.DataFrame(
         [[0.9], [0.1]], index=level_index, columns=[0]
     )
@@ -375,18 +377,18 @@ def test_evaluator_finds_same_unique_root_from_distinct_initial_guesses(
     )
 
     npt.assert_allclose(
-        low_excitation_result.normalized_population,
-        high_excitation_result.normalized_population,
+        low_excitation_result.fractional_number_density,
+        high_excitation_result.fractional_number_density,
         rtol=1e-12,
         atol=1e-12,
-        err_msg="the equilibrium depends on the initial level population",
+        err_msg="the equilibrium depends on the initial level number density",
     )
     npt.assert_allclose(
-        low_excitation_result.normalized_population.sum(axis=0),
+        low_excitation_result.fractional_number_density.sum(axis=0),
         1.0,
         rtol=0.0,
         atol=1e-15,
-        err_msg="the equilibrium populations do not sum to one",
+        err_msg="the equilibrium number densities do not sum to one",
     )
     npt.assert_allclose(
         low_excitation_result.relative_level_residual,
@@ -402,13 +404,13 @@ def test_evaluator_refines_physical_level_iterate_when_optimizer_stalls(
     toy_evaluator: PlasmaEquilibriumEvaluator,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Refine a physical population when the level solver stops early.
+    """Refine a physical number density when the level solver stops early.
 
     Claim: This stalled physical iterate can be refined to level equilibrium.
     Regime: One shell and two neutral-hydrogen levels at fixed density and
     temperature.
     Verification: Replace HYBR's result with a physical but unsolved iterate;
-    the returned population must differ and close the level equations to the
+    the returned number density must differ and close the level equations to the
     workflow's 1e-10 tolerance.
     """
     evaluator = toy_evaluator
@@ -427,7 +429,7 @@ def test_evaluator_refines_physical_level_iterate_when_optimizer_stalls(
     stalled_fractions = np.array([0.4, 0.6])
 
     # Replace SciPy's root finder with a controlled stopped result. The
-    # SimpleNamespace supplies only the status and population returned by
+    # SimpleNamespace supplies only the status and number density returned by
     # SciPy, keeping this check focused on the evaluator's acceptance rule.
     def stalled_root(*args: object, **kwargs: object) -> SimpleNamespace:
         del args, kwargs
@@ -459,7 +461,7 @@ def test_evaluator_retries_open_level_equations_despite_optimizer_success(
     success and a later retry reports failure despite closing the equations.
     Verification: This is a control-flow check using the evaluator's physical
     equations. A separate SciPy root call establishes a closed candidate; the
-    returned population is checked against those equations. The 1e-10
+    returned number density is checked against those equations. The 1e-10
     tolerance is the workflow's level-closure limit.
     """
     evaluator = toy_evaluator
@@ -468,7 +470,7 @@ def test_evaluator_retries_open_level_equations_despite_optimizer_success(
     continuum_rates = evaluator.calculate_continuum_coefficients(
         np.array([electron_temperature])
     )[0][0]
-    population_geometry = evaluator.shell_number_densities[0]
+    number_density_geometry = evaluator.shell_number_densities[0]
     sobolev_inputs = evaluator.sobolev_inputs[0]
 
     def physical_residual(
@@ -480,7 +482,7 @@ def test_evaluator_retries_open_level_equations_despite_optimizer_success(
             electron_temperature,
             level_fractions,
             continuum_rates,
-            population_geometry,
+            number_density_geometry,
             sobolev_inputs,
         )[0]
 
@@ -533,7 +535,7 @@ def test_evaluator_retries_open_level_equations_despite_optimizer_success(
         electron_temperature,
         np.array([1.0 - 1e-12, 1e-12]),
         continuum_rates,
-        population_geometry,
+        number_density_geometry,
         sobolev_inputs,
     )
 
@@ -556,7 +558,7 @@ def test_evaluator_reports_open_level_solution_after_all_retries(
 ) -> None:
     """Expose the residual when no retry closes a physical trial iterate.
 
-    Claim: An outer thermal trial can use a physical best-effort population,
+    Claim: An outer thermal trial can use a physical best-effort number density,
     but its unsolved level balance must remain visible to final validation.
     Regime: One shell with two neutral-hydrogen levels at fixed density and
     temperature.
@@ -602,7 +604,7 @@ def test_evaluator_rebuilds_final_residual_and_is_deterministic(
 ) -> None:
     """Use final charge density for closure without mutating inputs."""
     evaluator = toy_evaluator
-    level_index = evaluator.level_population_index
+    level_index = evaluator.level_number_density_index
     estimators = evaluator.estimators_continuum
 
     class ChargeSolver:
@@ -635,7 +637,7 @@ def test_evaluator_rebuilds_final_residual_and_is_deterministic(
             return density, density
 
     charge_solver = ChargeSolver()
-    evaluator.ion_population_solver = charge_solver
+    evaluator.ion_number_density_solver = charge_solver
     evaluator.thermal_balance_solver = ThermalSolver()
     level_initial_guess = pd.DataFrame(
         [[0.5], [0.5]], index=level_index, columns=[0]
@@ -661,11 +663,11 @@ def test_evaluator_rebuilds_final_residual_and_is_deterministic(
         0,
         2.0e9,  # Final electron density (cm⁻³).
         1.0e4,  # Shell electron temperature (K).
-        first_result.normalized_population[0].to_numpy(),
+        first_result.fractional_number_density[0].to_numpy(),
         continuum_rate_coeff,
         evaluator.shell_number_densities[0],
         evaluator.sobolev_inputs[0],
-        first_result.absolute_level_population.iloc[:, 0].to_numpy(),
+        first_result.absolute_level_number_density.iloc[:, 0].to_numpy(),
     )[0]
     npt.assert_allclose(
         first_result.level_residual[0].to_numpy(), expected_final_residual
@@ -679,8 +681,8 @@ def test_evaluator_rebuilds_final_residual_and_is_deterministic(
     npt.assert_allclose(first_result.electron_residual.to_numpy(), [1.0])
     npt.assert_allclose(first_result.fractional_heating.to_numpy(), [2.0e9])
     pdt.assert_frame_equal(
-        first_result.absolute_level_population,
-        second_result.absolute_level_population,
+        first_result.absolute_level_number_density,
+        second_result.absolute_level_number_density,
     )
     pdt.assert_frame_equal(
         first_result.level_residual, second_result.level_residual
@@ -706,7 +708,7 @@ def test_evaluator_closes_at_known_one_shell_thermal_root(
     radiation_temperature = 1.0e4
 
     # Prescribe the ion and electron densities at the analytic charge root,
-    # independent of the full ion-population calculation.
+    # independent of the full ion-number density calculation.
     class ChargeSolver:
         def solve(self, **kwargs: object) -> tuple[pd.DataFrame, pd.Series]:
             del kwargs
@@ -739,11 +741,11 @@ def test_evaluator_closes_at_known_one_shell_thermal_root(
             )
             return fractional_heating, fractional_heating
 
-    toy_evaluator.ion_population_solver = ChargeSolver()
+    toy_evaluator.ion_number_density_solver = ChargeSolver()
     toy_evaluator.thermal_balance_solver = ThermalSolver()
     level_initial_guess = pd.DataFrame(
         [[0.5], [0.5]],
-        index=toy_evaluator.level_population_index,
+        index=toy_evaluator.level_number_density_index,
         columns=[0],
     )
 
@@ -925,7 +927,7 @@ def test_evaluator_repopulates_zeroed_background_ion(
         names=["atomic_number", "ion_number", "level_number"],
     )
     columns = pd.Index([25, 53, 7])
-    evaluator.level_population_index = level_index
+    evaluator.level_number_density_index = level_index
     evaluator.background_level_population_fraction = (
         pd.DataFrame(
             [[0.5] * 3, [0.5] * 3, [0.8] * 3, [0.2] * 3],
@@ -937,12 +939,12 @@ def test_evaluator_repopulates_zeroed_background_ion(
     )
     state = SimpleNamespace(
         species_index=level_index[:2],
-        full_population=pd.DataFrame(
+        full_number_density=pd.DataFrame(
             [[1.0] * 3, [1.0] * 3, [0.0, 3.0, 0.0], [0.0, 1.0, 0.0]],
             index=level_index,
             columns=columns,
         ),
-        normalized_population=pd.DataFrame(
+        fractional_number_density=pd.DataFrame(
             [[0.25] * 3, [0.75] * 3],
             index=level_index[:2],
             columns=columns,
@@ -1058,16 +1060,18 @@ def test_continuum_coefficients_preserve_nonconsecutive_shell_labels(
     for frame in frames:
         assert frame.columns.equals(shell_columns)
 
-    lte_ion_population, lte_level_population = calculate_lte_populations(
-        lte_ionization_factor,
-        partition_function,
-        toy_evaluator.elemental_number_density,
-        pd.Series([1.0e8], index=shell_columns),
-        level_boltzmann_factor,
-        toy_evaluator.levels,
+    lte_ion_number_density, lte_level_number_density = (
+        calculate_lte_number_densities(
+            lte_ionization_factor,
+            partition_function,
+            toy_evaluator.elemental_number_density,
+            pd.Series([1.0e8], index=shell_columns),
+            level_boltzmann_factor,
+            toy_evaluator.levels,
+        )
     )
-    assert lte_ion_population.columns.equals(shell_columns)
-    assert lte_level_population.columns.equals(shell_columns)
+    assert lte_ion_number_density.columns.equals(shell_columns)
+    assert lte_level_number_density.columns.equals(shell_columns)
 
 
 def test_fixed_ionization_enters_level_and_ion_stage_balances(
@@ -1177,7 +1181,7 @@ def test_evaluator_reports_adiabatic_estimate_without_changing_balance(
         def solve(self, **kwargs: object) -> tuple[pd.Series, pd.Series]:
             self.last_budget = pd.DataFrame(
                 {"total_heating": [3.0e-11], "total_cooling": [1.0e-11]},
-                index=kwargs["level_population"].columns,
+                index=kwargs["level_number_density"].columns,
             )
             return pd.Series([2.0e-11]), pd.Series([2.0])
 

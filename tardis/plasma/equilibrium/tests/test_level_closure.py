@@ -15,7 +15,7 @@ from scipy.optimize import brentq
 from tardis import constants as const
 from tardis.plasma.equilibrium.evaluator import (
     PlasmaEquilibriumEvaluator,
-    calculate_nlte_level_population_residual,
+    calculate_nlte_level_number_density_residual,
 )
 from tardis.plasma.equilibrium.inputs import (
     BoundBoundMatrixRates,
@@ -45,7 +45,7 @@ def coupled_helium_evaluator(
     """
     level_index = pd.MultiIndex.from_tuples(
         [(2, 0, 0), (2, 0, 1)],
-        names=toy_evaluator.level_population_index.names,
+        names=toy_evaluator.level_number_density_index.names,
     )
     all_levels = pd.MultiIndex.from_tuples(
         [(2, 0, 0), (2, 0, 1), (2, 1, 0), (2, 2, 0)],
@@ -136,11 +136,11 @@ def coupled_helium_evaluator(
     class AnalyticIonSolver:
         def solve(
             self,
-            estimated_level_population: pd.DataFrame,
+            estimated_level_number_density: pd.DataFrame,
             **kwargs: object,
         ) -> tuple[pd.DataFrame, pd.Series]:
             del kwargs
-            estimated = estimated_level_population.iloc[:, 0].to_numpy()
+            estimated = estimated_level_number_density.iloc[:, 0].to_numpy()
             fractions = estimated / estimated.sum()
             ionization = np.dot([1.0, 3.0], fractions)
 
@@ -164,7 +164,7 @@ def coupled_helium_evaluator(
 
     evaluator.estimated_photoionization_rate_solver = AnalyticCoefficients()
     evaluator.collisional_ionization_rate_solver = ZeroCollisionalIonization()
-    evaluator.ion_population_solver = AnalyticIonSolver()
+    evaluator.ion_number_density_solver = AnalyticIonSolver()
     return evaluator
 
 
@@ -179,11 +179,11 @@ def test_refinement_excludes_third_stage_from_opacity_budget_and_copies_snapshot
     """
     evaluator = coupled_helium_evaluator
     seed = pd.DataFrame(
-        [[0.8], [0.2]], index=evaluator.level_population_index, columns=[0]
+        [[0.8], [0.2]], index=evaluator.level_number_density_index, columns=[0]
     )
     previous = evaluator.evaluate(np.array([7e9]), np.array([9000.0]), seed)
-    levels_before = previous.absolute_level_population.copy(deep=True)
-    ions_before = previous.ion_population.copy(deep=True)
+    levels_before = previous.absolute_level_number_density.copy(deep=True)
+    ions_before = previous.ion_number_density.copy(deep=True)
     seed_before = seed.copy(deep=True)
     evaluator.refine_terminal(np.array([7e9]), np.array([9000.0]), previous)
     assert ions_before.loc[(2, 2), 0] > 1e8
@@ -199,9 +199,9 @@ def test_refinement_excludes_third_stage_from_opacity_budget_and_copies_snapshot
         atol=0.0,
     )
     pd.testing.assert_frame_equal(
-        previous.absolute_level_population, levels_before
+        previous.absolute_level_number_density, levels_before
     )
-    pd.testing.assert_frame_equal(previous.ion_population, ions_before)
+    pd.testing.assert_frame_equal(previous.ion_number_density, ions_before)
     pd.testing.assert_frame_equal(seed, seed_before)
 
 
@@ -220,7 +220,7 @@ def test_terminal_refinement_closes_real_three_stage_opacity_coupling(
     """
     evaluator = coupled_helium_evaluator
     seed = pd.DataFrame(
-        [[0.8], [0.2]], index=evaluator.level_population_index, columns=[0]
+        [[0.8], [0.2]], index=evaluator.level_number_density_index, columns=[0]
     )
     initial = evaluator.evaluate(np.array([7e9]), np.array([9000.0]), seed)
     assert np.max(abs(initial.relative_level_residual.to_numpy())) > 1e-4
@@ -252,14 +252,14 @@ def test_terminal_refinement_closes_real_three_stage_opacity_coupling(
     )
     final = solution.evaluation
     assert_allclose(
-        final.normalized_population.iloc[1, 0], expected_excited, rtol=1e-7
+        final.fractional_number_density.iloc[1, 0], expected_excited, rtol=1e-7
     )
     assert (
         np.max(abs(final.relative_level_residual.to_numpy()))
         <= evaluator.level_residual_tolerance
     )
-    assert_allclose(final.ion_population.sum(), 1e10, rtol=1e-14)
-    charge = final.ion_population.multiply([0, 1, 2], axis=0).sum()
+    assert_allclose(final.ion_number_density.sum(), 1e10, rtol=1e-14)
+    charge = final.ion_number_density.multiply([0, 1, 2], axis=0).sum()
     assert_allclose(charge, solution.electron_density, rtol=1e-7)
     assert "Starting terminal level refinement" in caplog.text
     # The context now contains the adjacent pair, not all helium nuclei.
@@ -406,7 +406,7 @@ def test_equilibrium_terminal_validation_rejects_unclosed_levels() -> None:
         ) -> SimpleNamespace:
             return SimpleNamespace(
                 electron_residual=pd.Series([0.0]),
-                normalized_population=level_seed,
+                fractional_number_density=level_seed,
                 relative_level_residual=pd.DataFrame([[0.0], [0.2]]),
             )
 
@@ -438,7 +438,7 @@ def test_final_level_closure_uses_absolute_populations_and_continuum_ratio(
         replace(evaluator.sobolev_inputs[0], tau_coefficient=np.array([1e-9])),
     )
     levels = pd.DataFrame(
-        [[8e9], [2e9]], index=evaluator.level_population_index, columns=[0]
+        [[8e9], [2e9]], index=evaluator.level_number_density_index, columns=[0]
     )
     ions = pd.DataFrame(
         [[1e10], [2.5e9]],
@@ -450,7 +450,7 @@ def test_final_level_closure_uses_absolute_populations_and_continuum_ratio(
     )
     state = SimpleNamespace(
         fractions=np.array([[0.5, 0.5]]),
-        species_index=evaluator.level_population_index,
+        species_index=evaluator.level_number_density_index,
         continuum_rate_coefficients=(continuum,),
         bound_bound_rates=(None,),
     )
@@ -461,7 +461,7 @@ def test_final_level_closure_uses_absolute_populations_and_continuum_ratio(
         state,
         state,
         normalize_residual=True,
-        ion_population=ions,
+        ion_number_density=ions,
     )
     beta = -np.expm1(-7.0) / 7.0
     denominator = (
@@ -512,7 +512,7 @@ def test_rate_normalization_has_zero_turnover_limit(
         empty_float,
         empty_integer,
     )
-    residual, _, ratio = calculate_nlte_level_population_residual(
+    residual, _, ratio = calculate_nlte_level_number_density_residual(
         np.array([0.6, 0.4]),
         LevelEquationRates(np.zeros(2), np.ones(2), np.zeros((2, 2))),
         toy_evaluator.rate_matrix_solver,
@@ -543,7 +543,7 @@ def test_final_closure_retains_ground_kinetics_when_excited_levels_close(
     evaluator.case_b_species = frozenset()
     evaluator.j_blues.iloc[:, :] = 0.0
     levels = pd.DataFrame(
-        [[1e10], [0.0]], index=evaluator.level_population_index, columns=[0]
+        [[1e10], [0.0]], index=evaluator.level_number_density_index, columns=[0]
     )
     ions = pd.DataFrame(
         [[1e10], [2.5e9]],
@@ -559,7 +559,7 @@ def test_final_closure_retains_ground_kinetics_when_excited_levels_close(
     )
     state = SimpleNamespace(
         fractions=np.array([[1.0, 0.0]]),
-        species_index=evaluator.level_population_index,
+        species_index=evaluator.level_number_density_index,
         continuum_rate_coefficients=(continuum,),
         bound_bound_rates=(None,),
     )
@@ -570,7 +570,7 @@ def test_final_closure_retains_ground_kinetics_when_excited_levels_close(
         state,
         state,
         normalize_residual=True,
-        ion_population=ions,
+        ion_number_density=ions,
     )
     scale = 1.25 * (
         1 + 64 * np.finfo(float).eps / evaluator.level_residual_tolerance
@@ -688,9 +688,9 @@ def test_log_fallback_closes_weak_ground_coupling_at_any_rate_scale(
     """
     evaluator = toy_evaluator
     evaluator.case_b_species = frozenset()
-    evaluator.level_population_index = pd.MultiIndex.from_tuples(
+    evaluator.level_number_density_index = pd.MultiIndex.from_tuples(
         [(1, 0, 0), (1, 0, 1), (1, 0, 2)],
-        names=evaluator.level_population_index.names,
+        names=evaluator.level_number_density_index.names,
     )
     population_geometry = replace(
         evaluator.shell_number_densities[0],

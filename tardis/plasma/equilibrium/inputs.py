@@ -68,7 +68,7 @@ class BoundBoundMatrixRates:
 
 @dataclass(frozen=True)
 class ShellNumberDensity:
-    """Absolute population information fixed for one shell."""
+    """Absolute number density information fixed for one shell."""
 
     species_number_density: float
     level_number_density: FloatArray

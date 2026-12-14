@@ -11,7 +11,7 @@ from tardis.plasma.electron_energy_distribution import (
 )
 from tardis.plasma.equilibrium.evaluator import (
     PlasmaEquilibriumEvaluator,
-    calculate_nlte_level_population_residual,
+    calculate_nlte_level_number_density_residual,
 )
 
 
@@ -61,8 +61,8 @@ def diagnose_level_closure(
             "No completed evaluator snapshot is available for diagnosis."
         )
     evaluation = snapshot.evaluation
-    shell_idx = evaluation.normalized_population.columns.get_loc(shell)
-    population = evaluation.normalized_population
+    shell_idx = evaluation.fractional_number_density.columns.get_loc(shell)
+    population = evaluation.fractional_number_density
     if len(getattr(evaluator, "equilibrium_species_set", ())) > 1:
         population = population.loc[
             population.index.droplevel("level_number").isin(
@@ -71,10 +71,10 @@ def diagnose_level_closure(
         ]
     species_index = population.index
     fractions = population.iloc[:, shell_idx].to_numpy(copy=True)
-    absolute = evaluation.absolute_level_population.iloc[:, shell_idx].to_numpy(
-        copy=True
-    )
-    represented = evaluation.absolute_level_population.loc[
+    absolute = evaluation.absolute_level_number_density.iloc[
+        :, shell_idx
+    ].to_numpy(copy=True)
+    represented = evaluation.absolute_level_number_density.loc[
         species_index, shell
     ].to_numpy(copy=True)
     represented_sum = represented.sum()
@@ -119,11 +119,13 @@ def diagnose_level_closure(
     lower_density = np.nan
     upper_density = np.nan
     authoritative_ratio = None
-    if evaluation.ion_population is not None:
+    if evaluation.ion_number_density is not None:
         species = evaluator.equilibrium_species
-        lower_density = float(evaluation.ion_population.loc[species, shell])
+        lower_density = float(evaluation.ion_number_density.loc[species, shell])
         upper_density = float(
-            evaluation.ion_population.loc[(species[0], species[1] + 1), shell]
+            evaluation.ion_number_density.loc[
+                (species[0], species[1] + 1), shell
+            ]
         )
         if represented_sum > 0.0:
             authoritative_ratio = upper_density / represented_sum
@@ -242,7 +244,7 @@ def diagnose_level_closure(
         )
         used_ratio = eliminated_ratio if ratio is None else ratio
         budget = {}
-        residual, beta, _ = calculate_nlte_level_population_residual(
+        residual, beta, _ = calculate_nlte_level_number_density_residual(
             candidate,
             rates,
             evaluator.rate_matrix_solver,
@@ -324,7 +326,7 @@ def diagnose_level_closure(
         branch = "inner_level_solve_open"
     if not agrees:
         branch = "replay_context_mismatch"
-    elif represented_sum == 0.0 and evaluation.ion_population is not None:
+    elif represented_sum == 0.0 and evaluation.ion_number_density is not None:
         # The legacy terminal calculation falls back to an eliminated ratio
         # here. Do not interpret that as verified authoritative ion closure.
         branch = "zero_selected_density"

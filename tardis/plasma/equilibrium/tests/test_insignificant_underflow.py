@@ -55,7 +55,9 @@ def subnormal_evaluator(
     evaluator.elemental_number_density.iloc[0, 0] = 2 * quantum
     context = SimpleNamespace(
         evaluator=evaluator,
-        seed=pd.DataFrame(fractions, index=evaluator.level_population_index),
+        seed=pd.DataFrame(
+            fractions, index=evaluator.level_number_density_index
+        ),
         ions=pd.DataFrame(
             [[2 * quantum], [0.0]],
             index=pd.MultiIndex.from_tuples(
@@ -91,7 +93,7 @@ def subnormal_evaluator(
     )
     monkeypatch.setattr(
         evaluator,
-        "_solve_charge_population",
+        "_solve_charge_number_density",
         lambda *args: (context.ions.copy(deep=True), None),
     )
     return context
@@ -110,7 +112,7 @@ def test_subnormal_absolute_budget_retains_relative_defect(
     evaluator = context.evaluator
     result = evaluator.evaluate(np.array([1.0]), np.array([1e4]), context.seed)
     quantum = np.nextafter(0.0, 1.0)
-    np.testing.assert_array_equal(result.absolute_level_population, quantum)
+    np.testing.assert_array_equal(result.absolute_level_number_density, quantum)
     denominator = 3.0 + (64 * np.finfo(float).eps / 1e-8) * 6.0
     np.testing.assert_allclose(
         result.relative_level_residual.to_numpy().ravel(),
@@ -121,7 +123,7 @@ def test_subnormal_absolute_budget_retains_relative_defect(
     budget = getattr(result, "absolute_level_budget", None)
     assert budget is not None and bool(budget.loc[0, "accepted"])
     pdt.assert_frame_equal(
-        result.ion_population, context.ions, check_exact=True
+        result.ion_number_density, context.ions, check_exact=True
     )
 
 
@@ -270,9 +272,9 @@ def test_absolute_budget_preserves_primitive_recombination_products(
     budget = context.evaluator._calculate_absolute_level_budget(
         pd.Series([0.25]),
         np.array([1e4]),
-        snapshot.absolute_level_population,
+        snapshot.absolute_level_number_density,
         context.ions,
-        SimpleNamespace(species_index=snapshot.normalized_population.index),
+        SimpleNamespace(species_index=snapshot.fractional_number_density.index),
         SimpleNamespace(continuum_rate_coefficients=(continuum,)),
         snapshot.beta_sobolev,
     )
@@ -306,9 +308,9 @@ def test_absolute_budget_does_not_excuse_invalid_primitive_rates(
     budget = context.evaluator._calculate_absolute_level_budget(
         pd.Series([1.0]),
         np.array([1e4]),
-        snapshot.absolute_level_population,
+        snapshot.absolute_level_number_density,
         context.ions,
-        SimpleNamespace(species_index=snapshot.normalized_population.index),
+        SimpleNamespace(species_index=snapshot.fractional_number_density.index),
         SimpleNamespace(continuum_rate_coefficients=(continuum,)),
         snapshot.beta_sobolev,
     )
@@ -346,8 +348,8 @@ def test_absolute_budget_checks_represented_sum_and_shell_labels(
     )
     levels = pd.concat(
         [
-            snapshot.absolute_level_population,
-            snapshot.absolute_level_population,
+            snapshot.absolute_level_number_density,
+            snapshot.absolute_level_number_density,
         ],
         axis=1,
     )
@@ -361,7 +363,7 @@ def test_absolute_budget_checks_represented_sum_and_shell_labels(
         np.array([1e4, 1e4]),
         levels,
         ions,
-        SimpleNamespace(species_index=snapshot.normalized_population.index),
+        SimpleNamespace(species_index=snapshot.fractional_number_density.index),
         SimpleNamespace(continuum_rate_coefficients=(context.continuum,) * 2),
         pd.DataFrame([[1.0, 1.0]], columns=levels.columns),
     )

@@ -280,9 +280,9 @@ def test_disconnected_frozen_beta_matrix_is_skipped(
     """
     evaluator = toy_evaluator
     evaluator.case_b_species = frozenset()
-    evaluator.level_population_index = pd.MultiIndex.from_tuples(
+    evaluator.level_number_density_index = pd.MultiIndex.from_tuples(
         [(1, 0, 0), (1, 0, 1), (1, 0, 2)],
-        names=evaluator.level_population_index.names,
+        names=evaluator.level_number_density_index.names,
     )
     seed = np.array([0.1, 0.8, 0.1])
     geometry = replace(
